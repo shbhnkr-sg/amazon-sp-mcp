@@ -20,7 +20,9 @@ attrs==26.1.0
     #   jsonschema-path
     #   referencing
 beartype==0.23.1
-    # via py-key-value-aio
+    # via
+    #   fastmcp-slim
+    #   py-key-value-aio
 cachetools==8.0.2
     # via
     #   py-key-value-aio
@@ -136,7 +138,7 @@ pyjwt==2.15.1
     # via mcp
 pyperclip==1.11.0
     # via fastmcp-slim
-python-amazon-sp-api==2.1.44
+python-amazon-sp-api==2.1.46
     # via -r requirements.in
 python-dotenv==1.2.4
     # via
@@ -181,11 +183,7 @@ truststore==0.10.5
     #   httpx2
 typing-extensions==4.16.0
     # via
-    #   anyio
-    #   confuse
-    #   exceptiongroup
     #   fastmcp-slim
-    #   httpx2
     #   mcp
     #   mcp-types
     #   opentelemetry-api
@@ -194,8 +192,6 @@ typing-extensions==4.16.0
     #   pydantic-core
     #   pydantic-settings
     #   python-amazon-sp-api
-    #   referencing
-    #   starlette
     #   typing-inspection
 typing-inspection==0.4.5
     # via
