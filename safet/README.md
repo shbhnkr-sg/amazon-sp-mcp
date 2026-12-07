@@ -67,7 +67,7 @@ Credentials come from a JSON file with amazon-auto-review's key names (`amazon_e
 ### Rollout
 
 1. `FILER_MODE=dry_run` (default). Approve a few claims. The filer sends the read-only calls (claim search, eligibility) and writes the submit request it would send to the audit folder without sending it. Check them with `safet calibrate <order>`.
-2. `http_flow.json` ships with `"_uncalibrated": true` until its endpoints are captured from a signed-in session. While that flag is on, live filing refuses to run.
+2. A claim is two calls: `POST /safet-claims/disputemanagement/eligibility` (read-only; also used by dry runs) and `POST /safet-claims/disputemanagement/submit`. Eligibility returns Amazon's own code for each line, and the subreason comes from the table in `http_flow.json`: `LOST_IN_TRANSIT` → RNOTR-a "Item was refunded but not returned to me". `RETURN_DELIVERED_REFUND_ISSUED` (Amazon has a delivery scan) is held for a person, and so is any code with no rule. `CLAIM_ALREADY_EXISTS` records the existing claim ID and never files.
 3. `FILER_MODE=live`. Approval stays manual, and a claim waiting on its last day is marked URGENT in the digest.
 
 ## Commands
