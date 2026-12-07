@@ -43,7 +43,7 @@ from .session import (
     to_jar,
 )
 
-RESULTS = ("FILED", "DRY_RUN_OK", "INELIGIBLE", "ALREADY_FILED", "NEEDS_LOGIN", "NEEDS_HUMAN")
+RESULTS = ("FILED", "DRY_RUN_OK", "INELIGIBLE", "ALREADY_FILED", "WAREHOUSE_CHECK", "NEEDS_LOGIN", "NEEDS_HUMAN")
 MASK_HEADERS = {"cookie", "set-cookie", "anti-csrftoken-a2z", "x-csrf-token", "csrf-token", "authorization"}
 
 
@@ -256,6 +256,9 @@ class HttpFiler:
                 m = how["map"]
                 key = ctx.get(m["var"])
                 val = m["table"].get(str(key))
+                if val == "WAREHOUSE_CHECK":
+                    raise Stop("WAREHOUSE_CHECK", f"Amazon says {key}: the return was handed over to us "
+                                                  "(OTP-confirmed delivery); check the warehouse, don't file")
                 if val is None or val == "HOLD":
                     raise Stop(m.get("else", "NEEDS_HUMAN"),
                                f"Amazon says {m['var']}={key}: {m.get('why', 'no filing rule for it')}; left for a person")

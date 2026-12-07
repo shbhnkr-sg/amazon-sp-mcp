@@ -89,38 +89,87 @@ def detect(store: Store, det: Detection, today: date) -> dict:
 
 
 # -- queue -------------------------------------------------------------------------------------
-def queue(store: Store, s: Settings, today: date, verifier=verify_order) -> dict:
-    out = {"approved": 0, "pending": 0, "dropped": 0, "verify_failed": 0, "lapsed": 0}
-    for row in store.by_state("DUE"):
-        oid = row["order_id"]
-        if date.fromisoformat(row["last_try"]) < today:
-            out["lapsed"] += store.transition(oid, "LAPSED", "queue", "past last filing day", expect=("DUE",))
-            continue
-        if s.verify_with_spapi:
-            v: Verify = verifier(oid)
-            store.log(oid, "spapi", "verify", {"ok": v.ok, "error": v.error, "safet": v.safet_claims,
-                                               "reimb": v.reimbursements,
-                                               "refund_first_at": v.refund_first_at})
-            if not v.ok:
-                out["verify_failed"] += 1
+def apply_amazon_answer(store: Store, oid: str, res, actor: str, expect: tuple) -> bool:
+    """Outcomes of Amazon's eligibility answer that end a claim without filing. True if it ended."""
+    if res.result == "WAREHOUSE_CHECK":
+        store.transition(oid, "INELIGIBLE", actor, res.message, expect=expect, last_error=res.message)
+        store.add_flag(oid, "WAREHOUSE_CHECK", actor, res.message)
+        return True
+    if res.result == "ALREADY_FILED":
+        store.transition(oid, "FILED", actor, "Amazon says a claim already exists: " + res.message, expect=expect,
+                         claim_id=res.claim_id, filed_by="unknown", filed_at=datetime.now(IST).date().isoformat())
+        store.add_flag(oid, "FILED_ELSEWHERE", actor, res.message)
+        return True
+    if res.result == "INELIGIBLE":
+        store.transition(oid, "INELIGIBLE", actor, res.message, expect=expect, last_error=res.message)
+        return True
+    return False
+
+
+def _spapi_ok(store: Store, s: Settings, today: date, verifier, out: dict, row) -> bool:
+    """Live SP-API recheck of one DUE claim. False when it ended or must wait for the next run."""
+    oid = row["order_id"]
+    if date.fromisoformat(row["last_try"]) < today:
+        out["lapsed"] += store.transition(oid, "LAPSED", "queue", "past last filing day", expect=("DUE",))
+        return False
+    if not s.verify_with_spapi:
+        return True
+    v: Verify = verifier(oid)
+    store.log(oid, "spapi", "verify", {"ok": v.ok, "error": v.error, "safet": v.safet_claims,
+                                       "reimb": v.reimbursements, "refund_first_at": v.refund_first_at})
+    if not v.ok:
+        out["verify_failed"] += 1
+        return False
+    if v.already_paid:
+        out["dropped"] += store.transition(oid, "DROPPED", "spapi", "Amazon already paid this order", expect=("DUE",))
+        return False
+    if v.refund_first_at and rules.anchor_date(v.refund_first_at) < date.fromisoformat(row["anchor"]):
+        # Amazon's own debit date is earlier than the warehouse said: trust Amazon
+        w = rules.Window(rules.anchor_date(v.refund_first_at))
+        store.set_fields(oid, "spapi", "anchor_moved", anchor=w.anchor.isoformat(), opens=w.opens.isoformat(),
+                         file_on=w.file_on.isoformat(), last_try=w.last_try.isoformat(), closes=w.closes.isoformat())
+        if w.phase(today) == "LAPSED":
+            out["lapsed"] += store.transition(oid, "LAPSED", "spapi", "anchor moved past the window", expect=("DUE",))
+            return False
+    return True
+
+
+def queue(store: Store, s: Settings, today: date, verifier=verify_order, precheck_factory=None,
+          sleep=time.sleep) -> dict:
+    """DUE -> PENDING_APPROVAL after a live SP-API recheck and, with precheck_factory (the HTTP
+    filer in dry_run), Amazon's own eligibility answer. Claims Amazon shows as delivered (OTP
+    handover), already claimed or out of window end here and never reach the approval list; the
+    rest carry Amazon's answer to the approver. A person approves every claim (Rid, 2026-12-07)."""
+    out = {"pending": 0, "dropped": 0, "verify_failed": 0, "lapsed": 0, "amazon_closed": 0}
+    rows = [r for r in store.by_state("DUE") if _spapi_ok(store, s, today, verifier, out, r)]
+    mgr = checker = None
+    try:
+        for i, row in enumerate(rows):
+            oid = row["order_id"]
+            why = f"{row['gate']}: {row['gate_reason']}"
+            if precheck_factory is None:
+                out["pending"] += store.transition(oid, "PENDING_APPROVAL", "queue", why, expect=("DUE",))
                 continue
-            if v.already_paid:
-                out["dropped"] += store.transition(oid, "DROPPED", "spapi", "Amazon already paid this order",
-                                                   expect=("DUE",))
-                continue
-            if v.refund_first_at and rules.anchor_date(v.refund_first_at) < date.fromisoformat(row["anchor"]):
-                # Amazon's own debit date is earlier than the warehouse said: trust Amazon
-                w = rules.Window(rules.anchor_date(v.refund_first_at))
-                store.set_fields(oid, "spapi", "anchor_moved", anchor=w.anchor.isoformat(), opens=w.opens.isoformat(),
-                                 file_on=w.file_on.isoformat(), last_try=w.last_try.isoformat(),
-                                 closes=w.closes.isoformat())
-                if w.phase(today) == "LAPSED":
-                    out["lapsed"] += store.transition(oid, "LAPSED", "spapi", "anchor moved past the window",
-                                                      expect=("DUE",))
-                    continue
-        # Rid, 2026-12-07: a person approves every claim before anything is submitted
-        out["pending"] += store.transition(oid, "PENDING_APPROVAL", "queue",
-                                           f"{row['gate']}: {row['gate_reason']}", expect=("DUE",))
+            if mgr is None:
+                mgr = precheck_factory()
+                checker = mgr.__enter__()
+            res = checker.file(store.get(oid), today)
+            store.log(oid, "amazon", "eligibility", {"result": res.result, "message": res.message,
+                                                     "audit": res.audit_dir})
+            if apply_amazon_answer(store, oid, res, "amazon", ("DUE",)):
+                out["amazon_closed"] += 1
+            else:
+                ok = res.result == "DRY_RUN_OK"
+                note = "Amazon: eligible" if ok else f"Amazon check: {res.result} {res.message}"
+                out["pending"] += store.transition(oid, "PENDING_APPROVAL", "queue", f"{why}; {note}",
+                                                   expect=("DUE",), last_error=None if ok else note)
+            if res.result == "NEEDS_LOGIN":
+                precheck_factory = None  # the rest go to a person without Amazon's answer
+            elif i < len(rows) - 1:
+                sleep(random.uniform(3, 8))
+    finally:
+        if mgr is not None:
+            mgr.__exit__(None, None, None)
     return out
 
 
@@ -210,14 +259,8 @@ def file_approved(store: Store, s: Settings, det: Detection, today: date, filer_
             elif res.result == "DRY_RUN_OK":
                 store.set_fields(oid, "filer", "dry_run", last_dry_run=today.isoformat())
                 out["dry_run"] += 1
-            elif res.result == "ALREADY_FILED":
-                store.transition(oid, "FILED", "filer", "Amazon says a claim already exists: " + res.message,
-                                 expect=("APPROVED", "FILING"), claim_id=res.claim_id, filed_at=today.isoformat(),
-                                 filed_by="unknown")
-                store.add_flag(oid, "FILED_ELSEWHERE", "filer", res.message)
-            elif res.result == "INELIGIBLE":
-                store.transition(oid, "INELIGIBLE", "filer", res.message, expect=("APPROVED", "FILING"))
-                out["ineligible"] += 1
+            elif apply_amazon_answer(store, oid, res, "filer", ("APPROVED", "FILING")):
+                out["ineligible"] += res.result != "ALREADY_FILED"
             elif res.result == "NEEDS_LOGIN":
                 out["needs_login"] = True
                 store.log(oid, "filer", "needs_login", res.message)

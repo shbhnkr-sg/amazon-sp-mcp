@@ -1,5 +1,5 @@
 {
-    "_note": "SAFE-T order claim over HTTP, Seller Central India. Contract from the SAFE-T page's own code (main.e00c0c75.js) and confirmed by read-only eligibility calls on vm144, 2026-12-07 (408-0947467-1020351, 404-9803490-6202743, 407-5545549-9353120): POST JSON with the session cookies, no CSRF header. Eligibility returns the reason codes too (eligibilityMetadata.reasonCodes), so getmetadata is not called. Which subreason to file depends on Amazon's per-line eligibilityCode (subreason_by_code below); a code with no rule, or HOLD, stops for a person.",
+    "_note": "SAFE-T order claim over HTTP, Seller Central India. Contract from the SAFE-T page's own code (main.e00c0c75.js) and confirmed by read-only eligibility calls on vm144, 2026-12-07 (408-0947467-1020351, 404-9803490-6202743, 407-5545549-9353120): POST JSON with the session cookies, no CSRF header. Eligibility returns the reason codes too (eligibilityMetadata.reasonCodes), so getmetadata is not called. Which subreason to file depends on Amazon's per-line eligibilityCode (subreason_by_code below); a code with no rule, or HOLD, stops for a person. RETURN_DELIVERED_REFUND_ISSUED means Amazon has an OTP-confirmed handover to our warehouse (the 'Return Notification for Proof of Delivery' emails): never filed, flagged WAREHOUSE_CHECK. 407-5545549-9353120 was filed as RNOTR-a with that code and denied in 11 minutes.",
   "signin_url_pattern": "/ap/(signin|mfa|cvf|challenge)",
   "single_line_only": true,
   "headers": {"accept": "application/json, text/plain, */*", "content-type": "application/json",
@@ -24,7 +24,7 @@
        "title": {"find": {"in": "eligibleSystemStoredIdList", "take": "systemStoredEntityName",
                           "where": {"systemStoredEntityId": "{sse_id}"}}},
        "subreason": {"map": {"var": "elig_code", "why": "the harness has no filing rule for this eligibility code",
-                             "table": {"LOST_IN_TRANSIT": "RNOTR-a", "RETURN_DELIVERED_REFUND_ISSUED": "HOLD"}}},
+                             "table": {"LOST_IN_TRANSIT": "RNOTR-a", "RETURN_DELIVERED_REFUND_ISSUED": "WAREHOUSE_CHECK"}}},
        "reason": {"find": {"in": "eligibilityMetadata.reasonCodes", "take": "reasonCode", "match": "{subreason}", "deep": true}},
        "reason_desc": {"find": {"in": "eligibilityMetadata.reasonCodes", "take": "reasonDescription", "match": "{subreason}", "deep": true}},
        "subreason_desc": {"find": {"in": "eligibilityMetadata.reasonCodes", "take": "subReasonDescription",

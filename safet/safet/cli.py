@@ -45,6 +45,15 @@ def _filer(s: Settings, mode: str | None = None):
     return lambda: HttpFiler(s, mode)
 
 
+def _precheck(s: Settings):
+    """Amazon's eligibility answer for each claim before it is queued (read-only HTTP)."""
+    if s.filer_mode == "off" or not s.session_path.exists() or not s.sc_proxy:
+        return None
+    from .http_filer import HttpFiler
+
+    return lambda: HttpFiler(s, "dry_run")
+
+
 SEED = Path(__file__).with_name("filed_outside.csv")
 
 
@@ -79,7 +88,7 @@ def run_cycle(s: Settings, today: date | None = None) -> dict:
         det = _det(s)
         summary["rows"] = len(det.rows)
         summary["detect"] = cycle.detect(st, det, today)
-        summary["queue"] = cycle.queue(st, s, today)
+        summary["queue"] = cycle.queue(st, s, today, precheck_factory=_precheck(s))
         summary["file"] = cycle.file_approved(st, s, det, today, _filer(s))
         summary["outcomes"] = cycle.outcomes(st, today)
         ratio, filed, refunded = cycle.claim_ratio(st, det, today)
@@ -148,7 +157,7 @@ def main(argv=None) -> int:
     elif a.cmd == "detect":
         print(json.dumps(cycle.detect(st, _det(s), today), indent=1, default=str))
     elif a.cmd == "queue":
-        print(json.dumps(cycle.queue(st, s, today), indent=1))
+        print(json.dumps(cycle.queue(st, s, today, precheck_factory=_precheck(s)), indent=1))
     elif a.cmd == "file":
         print(json.dumps(cycle.file_approved(st, s, _det(s), today, _filer(s)), indent=1, default=str))
     elif a.cmd == "outcomes":

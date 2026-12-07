@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 import psycopg
 import pytest
 from fakewh import Wh
-from safet.config import Settings
+from safet.config import IST, Settings
 from safet.store import Store
 from safet.verify import Verify, parse_events
 
@@ -298,3 +298,36 @@ def test_mixed_order_fba_line_is_not_a_safet_claim(s, wh):
     st = Store(s.db_path)
     cycle.detect(st, detect.load(s, NOW), TODAY)
     assert st.get("413-M") is None
+
+
+def test_amazon_precheck_closes_delivered_and_existing_claims(s):
+    """Amazon's eligibility answer runs before approval: a delivered (OTP handover) return or an
+    existing claim never reaches the approval list; the rest carry Amazon's answer."""
+    st = Store(s.db_path)
+    cycle.detect(st, detect.load(s, NOW), TODAY)
+    f = FakeFiler({"401-A": "WAREHOUSE_CHECK", "406-F": "ALREADY_FILED", "409-I": "DRY_RUN_OK"})
+    q = cycle.queue(st, s, TODAY, precheck_factory=lambda: f, sleep=lambda x: None)
+    assert q["amazon_closed"] == 2 and q["pending"] == 1
+    assert st.get("401-A")["state"] == "INELIGIBLE" and "WAREHOUSE_CHECK" in st.get("401-A")["flags"]
+    assert st.get("406-F")["state"] == "FILED" and "FILED_ELSEWHERE" in st.get("406-F")["flags"]
+    assert st.get("409-I")["state"] == "PENDING_APPROVAL"
+    assert any("Amazon: eligible" in (e["detail"] or "") for e in st.events("409-I"))
+    assert sorted(f.calls) == ["401-A", "406-F", "409-I"]
+
+
+def test_amazon_precheck_needs_login_still_queues_for_a_person(s):
+    st = Store(s.db_path)
+    cycle.detect(st, detect.load(s, NOW), TODAY)
+    f = FakeFiler({"401-A": "NEEDS_LOGIN", "406-F": "NEEDS_LOGIN", "409-I": "NEEDS_LOGIN"})
+    cycle.queue(st, s, TODAY, precheck_factory=lambda: f, sleep=lambda x: None)
+    assert len(f.calls) == 1  # stops asking Amazon after the first expired session
+    assert {st.get(o)["state"] for o in ("401-A", "406-F", "409-I")} == {"PENDING_APPROVAL"}
+
+
+def test_approved_claim_amazon_shows_delivered_is_not_filed(s):
+    st, det = _approved(s)
+    s.filer_mode = "live"
+    f = FakeFiler({"401-A": "WAREHOUSE_CHECK", "406-F": "DRY_RUN_OK", "409-I": "DRY_RUN_OK"})
+    cycle.file_approved(st, s, det, TODAY, lambda: f, verifier=lambda o: Verify(ok=True), sleep=lambda x: None,
+                        now_ist=datetime(2026, 12, 7, 12, tzinfo=IST))
+    assert st.get("401-A")["state"] == "INELIGIBLE" and "WAREHOUSE_CHECK" in st.get("401-A")["flags"]
