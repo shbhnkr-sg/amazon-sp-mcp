@@ -6,6 +6,7 @@
   safet status [--all]        claims by state
   safet show ORDER            one claim with its audit trail
   safet approve ORDER... | --all-clean      safet reject ORDER [--reason ...]
+  safet approve-early ORDER... --actor NAME [--reason ...]   file from day 50 once Amazon says eligible
   safet mark-filed ORDER [--claim-id X] [--on YYYY-MM-DD]   a claim filed by hand
   safet calibrate ORDER       dry run for ORDER: read-only calls sent, submit request written, not sent
   safet login                 headless sign-in on vm144 (SC_* from safet.env, via SC_PROXY); saves cookies
@@ -179,6 +180,12 @@ def main(argv=None) -> int:
         ids = [r["order_id"] for r in st.by_state("PENDING_APPROVAL") if r["gate"] == "CLAIM"] if a.all_clean else a.args
         for oid in ids:
             print(oid, "approved" if cycle.approve(st, oid, a.actor) else "not pending")
+    elif a.cmd == "approve-early":
+        if a.actor == "cli":
+            print("--actor NAME is required: the person who approved these claims")
+            return 2
+        for oid in a.args:
+            print(oid, cycle.approve_early(st, oid, a.actor, a.reason))
     elif a.cmd == "reject":
         for oid in a.args:
             print(oid, "rejected" if cycle.reject(st, oid, a.actor, a.reason) else "not rejectable")

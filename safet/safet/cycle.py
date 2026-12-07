@@ -50,6 +50,11 @@ def detect(store: Store, det: Detection, today: date) -> dict:
         elif state == "WATCHING" and phase == "DUE" and det.fresh:
             out["due"] += store.transition(oid, "DUE", "detect", f"day {c.window.day(today)} of the window",
                                            expect=("WATCHING",))
+        elif state == "WATCHING" and phase == "HOLD" and det.fresh and early_approver(store, oid):
+            # Amazon's window is open (day 50+) and a person chose not to wait for day 70
+            out["due"] += store.transition(oid, "DUE", "detect", f"day {c.window.day(today)} of the window; "
+                                           f"early filing approved by {early_approver(store, oid)}",
+                                           expect=("WATCHING",))
         if state == "FILED" and c.dropped and any("received" in l.reason for l in c.dropped):
             out["return_after_claim"] += store.add_flag(oid, "RETURN_AFTER_CLAIM", "detect",
                                                         [l.reason for l in c.dropped])
@@ -86,6 +91,38 @@ def detect(store: Store, det: Detection, today: date) -> dict:
             out["lapsed"] += store.transition(row["order_id"], "LAPSED", "detect", "past last filing day",
                                               expect=ACTIVE)
     return out
+
+
+# -- early approval ----------------------------------------------------------------------------
+EARLY = "EARLY_APPROVED"
+
+
+def early_approver(store: Store, oid: str) -> str | None:
+    """Who approved filing this claim before day 70, if anyone (the EARLY_APPROVED flag's actor)."""
+    row = store.get(oid)
+    if row is None or EARLY not in (row["flags"] or "").split(","):
+        return None
+    for e in reversed(store.events(oid)):
+        if e["kind"] == "flag" and EARLY in (e["detail"] or ""):
+            return e["actor"]
+    return None
+
+
+def approve_early(store: Store, oid: str, actor: str, note: str = "") -> str:
+    """A person approves a claim ahead of time: it is filed from day 50 (Amazon's window opens)
+    instead of day 70, once Amazon's eligibility answer says eligible. CLAIM gate only."""
+    row = store.get(oid)
+    if row is None:
+        return "not in the store"
+    if row["gate"] != rules.CLAIM:
+        return f"gate {row['gate']}: needs a warehouse check first"
+    if row["state"] not in ("WATCHING", "DUE", "PENDING_APPROVAL"):
+        return f"state {row['state']}: nothing to approve"
+    store.add_flag(oid, EARLY, actor, note or "approved before day 70")
+    if row["state"] == "PENDING_APPROVAL" and not row["last_error"]:
+        approve(store, oid, actor)
+        return "approved"
+    return f"approved early, waiting ({row['state']}, window opens {row['opens']})"
 
 
 # -- queue -------------------------------------------------------------------------------------
@@ -163,6 +200,9 @@ def queue(store: Store, s: Settings, today: date, verifier=verify_order, prechec
                 note = "Amazon: eligible" if ok else f"Amazon check: {res.result} {res.message}"
                 out["pending"] += store.transition(oid, "PENDING_APPROVAL", "queue", f"{why}; {note}",
                                                    expect=("DUE",), last_error=None if ok else note)
+                by = early_approver(store, oid)
+                if ok and by:  # approved ahead of time by a person, and Amazon says eligible
+                    out["approved_early"] = out.get("approved_early", 0) + approve(store, oid, by)
             if res.result == "NEEDS_LOGIN":
                 precheck_factory = None  # the rest go to a person without Amazon's answer
             elif i < len(rows) - 1:

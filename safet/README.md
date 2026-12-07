@@ -77,6 +77,7 @@ Credentials come from a JSON file with amazon-auto-review's key names (`amazon_e
 safet cycle | worker | detect | queue | file | outcomes | digest
 safet status [--all]            safet show ORDER
 safet approve ORDER... | --all-clean      safet reject ORDER --reason ...
+safet approve-early ORDER... --actor NAME [--reason ...]   file from day 50 (not 70) once Amazon says eligible
 safet mark-filed ORDER --claim-id X --on YYYY-MM-DD --reason "filed by hand"   # never refile it
 safet calibrate ORDER           # dry run for one order: read-only calls, submit written not sent
 safet login | import-cookies FILE | session    # Seller Central cookies

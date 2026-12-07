@@ -331,3 +331,36 @@ def test_approved_claim_amazon_shows_delivered_is_not_filed(s):
     cycle.file_approved(st, s, det, TODAY, lambda: f, verifier=lambda o: Verify(ok=True), sleep=lambda x: None,
                         now_ist=datetime(2026, 12, 7, 12, tzinfo=IST))
     assert st.get("401-A")["state"] == "INELIGIBLE" and "WAREHOUSE_CHECK" in st.get("401-A")["flags"]
+
+
+def test_early_approval_files_from_day_50_once_amazon_says_eligible(s):
+    """Rid, 2026-12-07: file the not-received claims without waiting for day 70. The approval is
+    recorded up front; the claim still goes through Amazon's eligibility answer first."""
+    st = Store(s.db_path)
+    det = detect.load(s, NOW)
+    cycle.detect(st, det, TODAY)
+    assert st.get("404-D")["state"] == "WATCHING"  # day 60
+    assert "--actor" not in cycle.approve_early(st, "404-D", "Rid", "chat 2026-12-07")
+    assert cycle.approve_early(st, "406-F", "Rid").startswith("gate CHECK_FIRST")
+    assert cycle.approve_early(st, "408-H", "Rid").startswith("state LAPSED")
+    assert cycle.approve_early(st, "999-X", "Rid") == "not in the store"
+    cycle.detect(st, det, TODAY)
+    assert st.get("404-D")["state"] == "DUE"
+    f = FakeFiler({"404-D": "DRY_RUN_OK", "401-A": "DRY_RUN_OK", "406-F": "DRY_RUN_OK", "409-I": "DRY_RUN_OK"})
+    q = cycle.queue(st, s, TODAY, precheck_factory=lambda: f, sleep=lambda x: None)
+    assert q["approved_early"] == 1
+    assert st.get("404-D")["state"] == "APPROVED" and st.get("404-D")["approved_by"] == "Rid"
+    assert st.get("401-A")["state"] == "PENDING_APPROVAL"  # no early approval: still waits for a person
+
+
+def test_early_approval_not_before_amazon_window_or_when_amazon_unclear(s, wh):
+    st = Store(s.db_path)
+    det = detect.load(s, NOW)
+    cycle.detect(st, det, TODAY - timedelta(days=11))  # 404-D on day 49: window not open
+    cycle.approve_early(st, "404-D", "Rid")
+    cycle.detect(st, det, TODAY - timedelta(days=11))
+    assert st.get("404-D")["state"] == "WATCHING"
+    cycle.detect(st, det, TODAY)
+    f = FakeFiler({"404-D": "NEEDS_LOGIN"})
+    cycle.queue(st, s, TODAY, precheck_factory=lambda: f, sleep=lambda x: None)
+    assert st.get("404-D")["state"] == "PENDING_APPROVAL"  # Amazon didn't answer: a person decides
