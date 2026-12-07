@@ -1,8 +1,9 @@
 """`safet capture [ORDER]`: record the calls the SAFE-T page makes, to calibrate http_flow.json.
 
 Uses the saved cookies and SC_PROXY. Opens Manage SAFE-T claims, records every XHR/fetch request
-and answer, opens the new-claim form and, with ORDER, types the order ID and presses only a
-"check eligibility" / "search" button. It never presses Continue, Next or Submit. It also lists the
+and answer, opens the new-claim form (/safet-claims/create-v2) and, with ORDER, picks Easy Ship / Self
+Ship / Seller Flex, moves to the order box, types the order ID and presses "Check Eligibility".
+It never goes past the eligibility answer and never presses Submit. It also lists the
 page's script bundles and the API-looking paths in them. Output: audit/capture/<time>/ with
 cookies and anti-CSRF tokens masked.
 """
@@ -20,8 +21,6 @@ from .session import SIGNIN_RX, load_session, proxy_url
 
 MASK = {"cookie", "set-cookie", "anti-csrftoken-a2z", "x-csrf-token", "csrf-token", "authorization"}
 API_RX = re.compile(r"""["'`](/(?:safet[-_]?claims?|safe-t|claims?)[A-Za-z0-9_/\-{}.:?=&]*)["'`]""", re.I)
-SAFE_BUTTON = re.compile(r"check eligibility|^\s*search\s*$|^\s*check\s*$", re.I)
-NEVER = re.compile(r"submit|continue|next|confirm|file claim", re.I)
 
 
 def _mask(h: dict) -> dict:
@@ -71,33 +70,42 @@ def capture(s: Settings, order_id: str | None = None) -> Path:  # pragma: no cov
                 return out
             (out / "listing.html").write_text(page.content())
             page.screenshot(path=str(out / "listing.png"), full_page=True)
-            new = page.get_by_role("button", name=re.compile(r"file a new", re.I))
-            if not new.count():
-                new = page.get_by_role("link", name=re.compile(r"file a new", re.I))
-            if new.count():
-                new.first.click()
-                page.wait_for_load_state("networkidle")
-                steps.append({"step": "new_claim", "url": page.url})
-                (out / "new-claim.html").write_text(page.content())
-                page.screenshot(path=str(out / "new-claim.png"), full_page=True)
+            # new-claim page (India): Katal components; Playwright locators reach their open shadow DOM
+            page.goto(s.seller_central.rstrip("/") + "/safet-claims/create-v2", wait_until="networkidle")
+            steps.append({"step": "new_claim", "url": page.url})
+            (out / "new-claim.html").write_text(page.content())
+            page.screenshot(path=str(out / "new-claim.png"), full_page=True)
             if order_id:
-                box = None
-                for loc in (page.get_by_label(re.compile(r"order", re.I)),
-                            page.get_by_placeholder(re.compile(r"order", re.I))):
-                    if loc.count():
-                        box = loc.first
-                        break
-                if box is not None:
-                    box.fill(order_id)
-                    for btn in page.get_by_role("button").all():
-                        name = (btn.text_content() or "").strip()
-                        if SAFE_BUTTON.search(name) and not NEVER.search(name):
-                            btn.click()
-                            page.wait_for_load_state("networkidle")
-                            steps.append({"step": "eligibility", "button": name, "url": page.url})
-                            break
-                    (out / "eligibility.html").write_text(page.content())
-                    page.screenshot(path=str(out / "eligibility.png"), full_page=True)
+                try:
+                    hdr = page.locator("div.select-header")
+                    if hdr.count():
+                        hdr.first.click()
+                    page.get_by_text(re.compile(r"easy ship\s*/\s*self ship\s*/\s*seller flex", re.I)).first.click()
+                    steps.append({"step": "fulfilment"})
+                    # "Next" only moves from the channel picker to the order box; nothing is filed here
+                    nxt = page.locator("kat-button", has_text=re.compile(r"^\s*next\s*$", re.I))
+                    if nxt.count():
+                        nxt.first.click()
+                        page.wait_for_load_state("networkidle")
+                        steps.append({"step": "next_to_order_box"})
+                    radio = page.locator('kat-radiobutton[value="orderId"]')
+                    if radio.count():
+                        radio.first.click()
+                    box = page.locator('input[name="orderIdOrTrackingId"]')
+                    if not box.count():
+                        box = page.get_by_label(re.compile(r"order", re.I))
+                    box.first.fill(order_id)
+                    btn = page.locator("button.check-eligibility-btn")
+                    if not btn.count():
+                        btn = page.get_by_role("button", name=re.compile(r"check eligibility", re.I))
+                    btn.first.click()
+                    page.wait_for_load_state("networkidle")
+                    page.wait_for_timeout(3000)
+                    steps.append({"step": "eligibility", "url": page.url})
+                except Exception as e:  # noqa: BLE001 - capture what we have
+                    steps.append({"step": "eligibility", "error": f"{type(e).__name__}: {e}"[:300]})
+                (out / "eligibility.html").write_text(page.content())
+                page.screenshot(path=str(out / "eligibility.png"), full_page=True)
             # API-looking paths in the page's own bundles
             paths: dict[str, list[str]] = {}
             for url in sorted(scripts):
