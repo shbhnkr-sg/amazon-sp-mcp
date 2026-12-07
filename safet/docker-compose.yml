@@ -1,0 +1,25 @@
+# SAFE-T harness on dockerhost. Run from this folder: docker compose up -d
+# Reads LWA_* from ../.env (same SP-API app as the MCP server) and the rest from ./safet.env.
+services:
+  safet:
+    image: ghcr.io/shbhnkr-sg/amazon-sp-mcp-safet:latest
+    build: .
+    container_name: safet
+    restart: unless-stopped
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
+    env_file:
+      - ../.env
+      - ./safet.env
+    volumes:
+      - ./safet-data:/data   # SQLite state + audit trail + Seller Central session; back this up
+    ports:
+      - "3110:3110"          # approval page, token-guarded; LAN / tailnet only
+    networks: [default, cloudflared]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+
+networks:
+  cloudflared:
+    external: true           # the network dockerhost's `postgres` container is on

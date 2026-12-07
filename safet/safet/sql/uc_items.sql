@@ -1,0 +1,40 @@
+-- Fivetran Unicommerce: the order's UC items with receipt flags (logic from reco/amazon/recon/sql/uc_amazon_lines.sql).
+with so as (
+  select s.code, s.display_order_code as order_id, s.channel
+  from unicommerce.sale_order s
+    where s.display_order_code = any(%(order_ids)s)
+    and s.channel in ('AMAZON_IN', 'AMAZON_FLEX', 'AMAZON_FLEX_API', 'AMAZON_EASYSHIP')
+    and not coalesce(s._fivetran_deleted, false)
+),
+rto as (
+  select x.sale_order_code, x.sale_order_item_code, bool_or(coalesce(x.inventory_type, '') <> '') as received
+  from unicommerce.rto_sale_order_item x
+  join so on so.code = x.sale_order_code
+  where not coalesce(x._fivetran_deleted, false)
+  group by 1, 2
+),
+uci as (
+  select so.order_id,
+         json_agg(json_build_object(
+           'channel', so.channel,
+           'item_code', i.channel_sale_order_item_code,
+           'sku', upper(coalesce(nullif(i.bundle_sku_code, ''), i.item_sku)),
+           'status', i.status_code,
+           'return_received', coalesce(sr.status_code = 'COMPLETE' or coalesce(sr.putaway_code, '') <> '', false),
+           'return_open', coalesce(i.reverse_pickup_code, '') <> '',
+           'rto_received', coalesce(r.received, false) or pr.code is not null
+         ) order by i.code) as uc_items
+  from so
+  join unicommerce.sale_order_item i
+    on i.sale_order_code = so.code and not coalesce(i._fivetran_deleted, false)
+  left join unicommerce.sale_order_return sr
+    on sr.code = i.reverse_pickup_code and sr.sale_order_code = so.code
+   and not coalesce(sr._fivetran_deleted, false)
+  left join rto r on r.sale_order_code = so.code and r.sale_order_item_code = i.code
+  left join unicommerce.sale_order_return pr
+    on pr.code = i.shipping_package_code and pr.sale_order_code = so.code
+   and pr.type = 'Courier Returned' and coalesce(pr.putaway_code, '') <> ''
+   and not coalesce(pr._fivetran_deleted, false)
+  group by 1
+)
+select order_id, uc_items from uci

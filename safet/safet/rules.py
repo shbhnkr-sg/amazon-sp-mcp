@@ -1,0 +1,227 @@
+"""SAFE-T gates and schedule. Pure functions over plain dicts, so they are unit tested.
+
+Input rows come from detect.py: one Amazon refunded order item (Airbyte SP-API tables) with the
+order's Unicommerce items (Fivetran) attached. Output: one Claim per order (Amazon allows one
+SAFE-T claim per order id), holding its claimable lines.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+
+from .config import (
+    FILE_ON_DAY,
+    FLEX_FC,
+    IST,
+    LAST_TRY_DAY,
+    REFUND_SHARE_MIN,
+    SAFET_CHANNELS,
+    SELF_SHIP_MAX_INR,
+    WINDOW_CLOSES_DAY,
+    WINDOW_OPENS_DAY,
+)
+
+CLAIM, CHECK_FIRST, DROP, SKIP = "CLAIM", "CHECK_FIRST", "DROP", "SKIP"
+UC_FLEX = {"AMAZON_FLEX_API", "AMAZON_FLEX"}
+
+
+def norm_sku(s: str | None) -> str:
+    """The recon's SKU key: upper, leading P/PS dropped, separators dropped."""
+    if not s:
+        return ""
+    return re.sub(r"[-_ ]", "", re.sub(r"^PS?", "", str(s).upper()))
+
+
+def anchor_date(refund_at: datetime) -> date:
+    """Day 0 of the window. Amazon counts from the debit timestamp; 25% of refunds post between
+    00:00 and 05:30 IST, which is the previous day in UTC. Take the earlier of the two dates so
+    a zone mismatch can only make us early, never late."""
+    if refund_at.tzinfo is None:
+        refund_at = refund_at.replace(tzinfo=timezone.utc)
+    return min(refund_at.astimezone(IST).date(), refund_at.astimezone(timezone.utc).date())
+
+
+@dataclass
+class Window:
+    anchor: date
+
+    @property
+    def opens(self) -> date:
+        return self.anchor + timedelta(days=WINDOW_OPENS_DAY)
+
+    @property
+    def file_on(self) -> date:
+        return self.anchor + timedelta(days=FILE_ON_DAY)
+
+    @property
+    def last_try(self) -> date:
+        return self.anchor + timedelta(days=LAST_TRY_DAY)
+
+    @property
+    def closes(self) -> date:
+        return self.anchor + timedelta(days=WINDOW_CLOSES_DAY)
+
+    def phase(self, today: date) -> str:
+        if today < self.opens:
+            return "NOT_OPEN"
+        if today < self.file_on:
+            return "HOLD"
+        if today <= self.last_try:
+            return "DUE"
+        return "LAPSED"
+
+    def day(self, today: date) -> int:
+        return (today - self.anchor).days
+
+
+def sub_channel(row: dict, uc_items: list[dict]) -> str:
+    """FLEX / EASYSHIP / MFN / FBA / UNKNOWN, recon order: FC first, then UC channel, then the
+    SP-API fulfilment network (Flex is AFN too, so AFN alone never means Flex)."""
+    fcs = {f.strip().upper() for f in (row.get("fc") or "").split(",") if f.strip()}
+    uc_ch = {i.get("channel") for i in uc_items}
+    net = (row.get("fulfillment_network") or row.get("fulfillment_channel") or "").upper()
+    if FLEX_FC in fcs or uc_ch & UC_FLEX:
+        return "FLEX"
+    if fcs:
+        return "FBA"
+    if net == "MFN" or "AMAZON_EASYSHIP" in uc_ch:
+        return "EASYSHIP" if "AMAZON_EASYSHIP" in uc_ch else "MFN"
+    if net == "AFN":
+        return "FBA"
+    if "AMAZON_IN" in uc_ch:
+        return "MFN"
+    return "UNKNOWN"
+
+
+def match_uc(row: dict, uc_items: list[dict], lines_in_order: int) -> tuple[list[dict], str]:
+    """The order's UC items that belong to this Amazon line, and how they were matched."""
+    if not uc_items:
+        return [], "none"
+    oiid = str(row.get("order_item_id") or "")
+    hit = [i for i in uc_items if oiid and str(i.get("item_code") or "") == oiid]
+    if hit:
+        return hit, "item"
+    k = norm_sku(row.get("sku"))
+    hit = [i for i in uc_items if k and norm_sku(i.get("sku")) == k]
+    if hit:
+        return hit, "sku"
+    if lines_in_order == 1:
+        return uc_items, "order"
+    return [], "none"
+
+
+def _reimbursed(row: dict, reimbursements: list[dict], lines_in_order: int) -> float:
+    k = norm_sku(row.get("sku"))
+    amt = 0.0
+    for r in reimbursements or []:
+        if lines_in_order == 1 or not r.get("sku") or norm_sku(r.get("sku")) == k:
+            amt += float(r.get("amount") or 0)
+    return amt
+
+
+@dataclass
+class LineVerdict:
+    order_id: str
+    order_item_id: str
+    sku: str
+    sub_channel: str
+    refund_at: datetime
+    value_inr: float
+    gate: str
+    reason: str
+    uc_match: str
+
+    def as_dict(self) -> dict:
+        d = self.__dict__.copy()
+        d["refund_at"] = self.refund_at.isoformat()
+        return d
+
+
+def gate_line(row: dict, lines_in_order: int) -> LineVerdict:
+    uc_items = row.get("uc_items") or []
+    ch = sub_channel(row, uc_items)
+    principal = -float(row.get("refund_principal") or 0)  # refunds are negative in SP-API
+    tax = -float(row.get("refund_tax") or 0)
+    value = round(principal + tax, 2) if principal else round(-float(row.get("refund_total") or 0), 2)
+    order_principal = float(row.get("order_principal") or 0)
+
+    def v(gate, reason, how="-"):
+        return LineVerdict(str(row["order_id"]), str(row.get("order_item_id") or ""),
+                           str(row.get("sku") or ""), ch, row["first_refund_at"], value, gate, reason, how)
+
+    if ch not in SAFET_CHANNELS:
+        return v(SKIP, f"not a SAFE-T channel ({ch})")
+    if principal <= 0:
+        return v(SKIP, "no principal refunded")
+    if order_principal > 0 and principal < REFUND_SHARE_MIN * order_principal:
+        return v(SKIP, f"partial refund ({principal:.0f} of {order_principal:.0f})")
+    if float(row.get("safet_paid") or 0) > 0:
+        return v(DROP, f"SAFE-T already paid Rs {float(row['safet_paid']):.0f}")
+    reimb = _reimbursed(row, row.get("reimbursements") or [], lines_in_order)
+    if reimb > 0:
+        return v(DROP, f"reimbursed Rs {reimb:.0f}")
+    items, how = match_uc(row, uc_items, lines_in_order)
+    got = sum(1 for i in items if i.get("return_received") or i.get("rto_received"))
+    if items and got == len(items):
+        return v(DROP, "return received in Unicommerce", how)
+    if ch == "MFN" and value > SELF_SHIP_MAX_INR:
+        return v(SKIP, f"self-ship above Rs {SELF_SHIP_MAX_INR}", how)
+    if not items:
+        return v(CHECK_FIRST, "no Unicommerce item matched this line", how)
+    if got:
+        return v(CHECK_FIRST, f"{got} of {len(items)} units received in Unicommerce", how)
+    if any(i.get("return_open") for i in items):
+        return v(CHECK_FIRST, "Unicommerce reverse pickup open: return may be in transit", how)
+    return v(CLAIM, "refunded, no return or reimbursement", how)
+
+
+@dataclass
+class Claim:
+    order_id: str
+    lines: list[LineVerdict] = field(default_factory=list)
+    dropped: list[LineVerdict] = field(default_factory=list)
+
+    @property
+    def window(self) -> Window:
+        # earliest line decides: waiting for a later sibling would lapse the first one
+        return Window(min(anchor_date(l.refund_at) for l in self.lines))
+
+    @property
+    def gate(self) -> str:
+        return CHECK_FIRST if any(l.gate == CHECK_FIRST for l in self.lines) else CLAIM
+
+    @property
+    def reason(self) -> str:
+        return "; ".join(sorted({l.reason for l in self.lines if l.gate == self.gate}))
+
+    @property
+    def value_inr(self) -> float:
+        return round(sum(l.value_inr for l in self.lines), 2)
+
+    @property
+    def sub_channel(self) -> str:
+        return ",".join(sorted({l.sub_channel for l in self.lines}))
+
+
+def build_claims(rows: list[dict]) -> tuple[dict[str, Claim], dict[str, list[LineVerdict]]]:
+    """(claims by order with at least one CLAIM/CHECK_FIRST line, dropped lines by order).
+
+    An order whose every SAFE-T line is DROP shows up only in the second dict; the store uses it
+    to retire claims it was watching."""
+    per_order: dict[str, int] = {}
+    for r in rows:
+        per_order[r["order_id"]] = per_order.get(r["order_id"], 0) + 1
+    claims: dict[str, Claim] = {}
+    dropped: dict[str, list[LineVerdict]] = {}
+    for r in rows:
+        lv = gate_line(r, per_order[r["order_id"]])
+        if lv.gate in (CLAIM, CHECK_FIRST):
+            claims.setdefault(lv.order_id, Claim(lv.order_id)).lines.append(lv)
+        elif lv.gate == DROP:
+            dropped.setdefault(lv.order_id, []).append(lv)
+    for oid, ds in dropped.items():
+        if oid in claims:
+            claims[oid].dropped.extend(ds)
+    return claims, dropped
