@@ -89,6 +89,31 @@ def from_jar(jar) -> list[dict]:
     return out
 
 
+def pw_cookies(cookies: list[dict]) -> list[dict]:
+    """Saved cookies in the shape Playwright's add_cookies accepts. Keeps secure / httpOnly /
+    sameSite / expires: Chrome rejects __Host- and __Secure- cookies without `secure`, and a
+    __Host- cookie must be set by URL (no Domain attribute)."""
+    out = []
+    for c in cookies:
+        if not c.get("name") or not c.get("domain"):
+            continue
+        d = {"name": c["name"], "value": c.get("value", ""), "secure": bool(c.get("secure")),
+             "httpOnly": bool(c.get("httpOnly"))}
+        exp = c.get("expires")
+        if isinstance(exp, (int, float)) and exp > 0:
+            d["expires"] = float(exp)
+        if c.get("sameSite") in ("Strict", "Lax", "None"):
+            d["sameSite"] = c["sameSite"]
+        if c["name"].startswith(("__Host-", "__Secure-")):
+            d["secure"] = True
+        if c["name"].startswith("__Host-"):
+            d["url"] = "https://" + c["domain"].lstrip(".") + "/"
+        else:
+            d["domain"], d["path"] = c["domain"], c.get("path") or "/"
+        out.append(d)
+    return out
+
+
 def import_cookies(s: Settings, path: Path) -> int:
     """Accepts a Playwright storage_state, a JSON cookie list (Cookie-Editor / EditThisCookie export)
     or a Netscape cookies.txt. Keeps amazon.in cookies only."""
@@ -197,8 +222,7 @@ def browser_login(s: Settings, timeout_s: int = 120) -> int:  # pragma: no cover
         try:
             ctx = b.new_context(locale="en-IN", timezone_id="Asia/Kolkata", proxy={"server": proxy} if proxy else None, viewport={"width": 1366, "height": 900})
             if sess["cookies"]:  # keeps the device cookie, so Amazon sees a known browser
-                ctx.add_cookies([{k: v for k, v in c.items() if k in ("name", "value", "domain", "path")}
-                                 for c in sess["cookies"] if c.get("domain")])
+                ctx.add_cookies(pw_cookies(sess["cookies"]))
             ctx.set_default_timeout(20000)
             page = ctx.new_page()
             page.goto(s.seller_central.rstrip("/") + "/gp/homepage.html", wait_until="domcontentloaded")

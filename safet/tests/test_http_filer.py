@@ -248,3 +248,30 @@ def test_credentials_from_amazon_auto_review_secrets_file(tmp_path, monkeypatch)
     monkeypatch.setenv("SC_SECRETS_FILE", str(tmp_path))  # docker makes a directory for a missing file
     monkeypatch.delenv("SC_PASSWORD")
     assert credentials() == {"email": "", "password": "", "totp": ""}
+
+
+def test_saved_cookies_load_into_chromium(tmp_path):
+    """Playwright's own Chromium accepts every saved cookie, __Host- ones included."""
+    pytest.importorskip("playwright")
+    from playwright.sync_api import sync_playwright
+
+    from safet.session import pw_cookies
+
+    saved = [{"name": "__Host-ngs", "value": "a", "domain": "sellercentral.amazon.in", "path": "/",
+              "expires": 2000000000, "secure": True, "httpOnly": True, "sameSite": "Lax"},
+             {"name": "session-id", "value": "b", "domain": ".amazon.in", "path": "/", "expires": -1},
+             {"name": "__Secure-x", "value": "c", "domain": ".amazon.in", "path": "/", "secure": False}]
+    exe = os.environ.get("CHROMIUM_PATH") or ("/opt/pw-browsers/chromium" if os.path.exists(
+        "/opt/pw-browsers/chromium") else None)
+    try:
+        with sync_playwright() as p:
+            b = p.chromium.launch(executable_path=exe)
+            ctx = b.new_context()
+            ctx.add_cookies(pw_cookies(saved))
+            names = {c["name"] for c in ctx.cookies("https://sellercentral.amazon.in/")}
+            b.close()
+    except Exception as e:  # noqa: BLE001
+        if "Executable doesn't exist" in str(e):
+            pytest.skip("no Chromium installed")
+        raise
+    assert names == {"__Host-ngs", "session-id", "__Secure-x"}

@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import Settings
-from .session import SIGNIN_RX, load_session, proxy_url
+from .session import SIGNIN_RX, load_session, proxy_url, pw_cookies
 
 MASK = {"cookie", "set-cookie", "anti-csrftoken-a2z", "x-csrf-token", "csrf-token", "authorization"}
 API_RX = re.compile(r"""["'`](/(?:safet[-_]?claims?|safe-t|claims?)[A-Za-z0-9_/\-{}.:?=&]*)["'`]""", re.I)
@@ -42,8 +42,7 @@ def capture(s: Settings, order_id: str | None = None) -> Path:  # pragma: no cov
                               args=["--disable-blink-features=AutomationControlled"])
         ctx = b.new_context(locale="en-IN", timezone_id="Asia/Kolkata", proxy={"server": proxy} if proxy else None, user_agent=sess["user_agent"],
                             viewport={"width": 1366, "height": 900})
-        ctx.add_cookies([{k: v for k, v in c.items() if k in ("name", "value", "domain", "path")}
-                         for c in sess["cookies"] if c.get("domain")])
+        ctx.add_cookies(pw_cookies(sess["cookies"]))
         page = ctx.new_page()
 
         def on_response(r):
