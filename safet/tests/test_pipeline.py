@@ -260,3 +260,20 @@ def test_import_filed_seed(s, tmp_path):
     cycle.detect(st, detect.load(s, NOW), TODAY)
     assert st.get("401-A")["state"] == "FILED" and st.get("401-A")["claim_id"] == "C-9"
     assert st.get("407-5545549-9353120")["state"] == "FILED"
+
+
+def test_putaway_and_courier_signals(s, wh):
+    with psycopg.connect(wh, autocommit=True) as c:
+        w = Wh.__new__(Wh)
+        w.c, w.now, w.n = c, NOW, 100
+        # K: return status never moved but UC put the item into inventory -> no claim
+        w.sale("411-K", "11", "P10001558-6XL", "AFN"); w.refund("411-K", "11", "P10001558-6XL", "AFN", at_day(70))
+        w.uc("411-K", "AMAZON_FLEX_API", [{"sku": "10001558-6XL", "cir_inventory": "BAD_INVENTORY"}])
+        # L: courier says RTO delivered to us, nothing put away -> a person checks first
+        w.sale("412-L", "12", "P10001558-6XL", "AFN"); w.refund("412-L", "12", "P10001558-6XL", "AFN", at_day(70))
+        w.uc("412-L", "AMAZON_FLEX_API", [{"sku": "10001558-6XL", "rto_courier": True}])
+    st = Store(s.db_path)
+    cycle.detect(st, detect.load(s, NOW), TODAY)
+    assert st.get("411-K") is None
+    l = st.get("412-L")
+    assert l["gate"] == "CHECK_FIRST" and "courier says delivered" in l["gate_reason"]

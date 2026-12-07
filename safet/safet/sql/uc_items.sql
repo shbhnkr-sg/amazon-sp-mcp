@@ -7,10 +7,20 @@ with so as (
     and not coalesce(s._fivetran_deleted, false)
 ),
 rto as (
-  select x.sale_order_code, x.sale_order_item_code, bool_or(coalesce(x.inventory_type, '') <> '') as received
+  select x.sale_order_code, x.sale_order_item_code, bool_or(coalesce(x.inventory_type, '') <> '') as received,
+         bool_or(x.tracking_status = 'RTO_DELIVERED_TO_SELLER') as courier_delivered
   from unicommerce.rto_sale_order_item x
   join so on so.code = x.sale_order_code
   where not coalesce(x._fivetran_deleted, false)
+  group by 1, 2
+),
+cir as (
+  select c.sale_order_code, c.sale_order_item_code,
+         bool_or(coalesce(c.inventory_type, '') <> '') as received,
+         bool_or(c.tracking_status = 'CIR_DELIVERED_TO_SELLER') as courier_delivered
+  from unicommerce.cir_sale_order_item c
+  join so on so.code = c.sale_order_code
+  where not coalesce(c._fivetran_deleted, false)
   group by 1, 2
 ),
 uci as (
@@ -20,9 +30,14 @@ uci as (
            'item_code', i.channel_sale_order_item_code,
            'sku', upper(coalesce(nullif(i.bundle_sku_code, ''), i.item_sku)),
            'status', i.status_code,
-           'return_received', coalesce(sr.status_code = 'COMPLETE' or coalesce(sr.putaway_code, '') <> '', false),
+           -- a putaway code on the return counts as received even if the status was never moved;
+           -- so does an inventory type (GOOD/BAD_INVENTORY) on the customer-return item
+           'return_received', coalesce(sr.status_code = 'COMPLETE' or coalesce(sr.putaway_code, '') <> '', false)
+                              or coalesce(c.received, false),
            'return_open', coalesce(i.reverse_pickup_code, '') <> '',
-           'rto_received', coalesce(r.received, false) or pr.code is not null
+           'rto_received', coalesce(r.received, false) or pr.code is not null,
+           -- courier says it reached us but nothing was put away: a person must look in the warehouse
+           'courier_delivered', coalesce(c.courier_delivered, false) or coalesce(r.courier_delivered, false)
          ) order by i.code) as uc_items
   from so
   join unicommerce.sale_order_item i
@@ -31,6 +46,7 @@ uci as (
     on sr.code = i.reverse_pickup_code and sr.sale_order_code = so.code
    and not coalesce(sr._fivetran_deleted, false)
   left join rto r on r.sale_order_code = so.code and r.sale_order_item_code = i.code
+  left join cir c on c.sale_order_code = so.code and c.sale_order_item_code = i.code
   left join unicommerce.sale_order_return pr
     on pr.code = i.shipping_package_code and pr.sale_order_code = so.code
    and pr.type = 'Courier Returned' and coalesce(pr.putaway_code, '') <> ''

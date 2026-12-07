@@ -23,7 +23,9 @@ create table unicommerce.sale_order_item (code text, sale_order_code text, chann
 create table unicommerce.sale_order_return (code text, sale_order_code text, status_code text, putaway_code text,
   type text, _fivetran_deleted boolean, _fivetran_synced timestamptz);
 create table unicommerce.rto_sale_order_item (sale_order_code text, sale_order_item_code text, inventory_type text,
-  _fivetran_deleted boolean, _fivetran_synced timestamptz);
+  tracking_status text, _fivetran_deleted boolean, _fivetran_synced timestamptz);
+create table unicommerce.cir_sale_order_item (sale_order_code text, sale_order_item_code text, inventory_type text,
+  tracking_status text, putaway_qc_comment text, _fivetran_deleted boolean, _fivetran_synced timestamptz);
 """
 
 
@@ -87,11 +89,17 @@ class Wh:
             if it.get("return_received"):
                 self.c.execute("insert into unicommerce.sale_order_return values (%s,%s,'COMPLETE','PA1','Customer Returned',false,%s)",
                                (rp, code, self.now - timedelta(hours=2)))
-            if it.get("rto_received"):
-                self.c.execute("insert into unicommerce.rto_sale_order_item values (%s,%s,'GOOD_INVENTORY',false,%s)",
-                               (code, ic, self.now - timedelta(hours=2)))
+            if it.get("rto_received") or it.get("rto_courier"):
+                self.c.execute("insert into unicommerce.rto_sale_order_item values (%s,%s,%s,%s,false,%s)",
+                               (code, ic, "GOOD_INVENTORY" if it.get("rto_received") else None,
+                                "RTO_DELIVERED_TO_SELLER", self.now - timedelta(hours=2)))
+            if it.get("cir_inventory") or it.get("cir_courier"):
+                self.c.execute("insert into unicommerce.cir_sale_order_item values (%s,%s,%s,%s,null,false,%s)",
+                               (code, ic, it.get("cir_inventory"),
+                                "CIR_DELIVERED_TO_SELLER" if it.get("cir_courier") else "CUSTOMER_RETURN-CREATED",
+                                self.now - timedelta(hours=2)))
         # freshness rows exist for every table
         self.c.execute("insert into unicommerce.sale_order_return values ('x','x','x',null,'x',true,%s)",
                        (self.now - timedelta(hours=2),))
-        self.c.execute("insert into unicommerce.rto_sale_order_item values ('x','x',null,true,%s)",
+        self.c.execute("insert into unicommerce.rto_sale_order_item values ('x','x',null,null,true,%s)",
                        (self.now - timedelta(hours=2),))

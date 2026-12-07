@@ -172,6 +172,8 @@ def gate_line(row: dict, lines_in_order: int) -> LineVerdict:
         return v(CHECK_FIRST, "no Unicommerce item matched this line", how)
     if got:
         return v(CHECK_FIRST, f"{got} of {len(items)} units received in Unicommerce", how)
+    if any(i.get("courier_delivered") for i in items):
+        return v(CHECK_FIRST, "courier says delivered to us but no putaway in Unicommerce: check the warehouse", how)
     if any(i.get("return_open") for i in items):
         return v(CHECK_FIRST, "Unicommerce reverse pickup open: return may be in transit", how)
     return v(CLAIM, "refunded, no return or reimbursement", how)
