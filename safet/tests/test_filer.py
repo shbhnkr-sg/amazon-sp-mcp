@@ -76,9 +76,9 @@ def site():
 
 @pytest.fixture
 def s(tmp_path, site):
-    if not os.environ.get("CHROMIUM_PATH") and not os.path.exists("/opt/pw-browsers/chromium"):
-        pytest.skip("no Chromium for Playwright")
-    os.environ.setdefault("CHROMIUM_PATH", "/opt/pw-browsers/chromium")
+    # CI installs Playwright's own Chromium; some sandboxes ship one at /opt/pw-browsers instead
+    if not os.environ.get("CHROMIUM_PATH") and os.path.exists("/opt/pw-browsers/chromium"):
+        os.environ["CHROMIUM_PATH"] = "/opt/pw-browsers/chromium"
     st = Settings()
     st.data_dir, st.seller_central = tmp_path, site
     return st

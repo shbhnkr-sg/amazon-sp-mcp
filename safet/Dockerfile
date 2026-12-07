@@ -6,6 +6,7 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/opt/venv \
 
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 && rm -rf /var/lib/apt/lists/*
 RUN uv sync --frozen --no-dev --no-install-project
 # Chromium + its system libraries, matched to the locked Playwright version
 RUN playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/*
