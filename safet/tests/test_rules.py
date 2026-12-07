@@ -75,9 +75,12 @@ def test_check_first_cases():
     two = row(uc_items=[row()["uc_items"][0], {**row()["uc_items"][0], "return_received": True}])
     v = rules.gate_line(two, 1)
     assert v.gate == "CHECK_FIRST" and "1 of 2" in v.reason
-    # a two-line order whose UC sku matches neither: cannot tell which item came back
-    nomatch = row(uc_items=[{**row()["uc_items"][0], "sku": "OTHER-1"}])
-    nomatch["uc_items"].append({**row()["uc_items"][0], "sku": "OTHER-2", "channel": "AMAZON_FLEX_API"})
+    # AFN line with no matching UC item on a two-line order: an FBA unit, never SAFE-T
+    afn = row(uc_items=[{**row()["uc_items"][0], "sku": "OTHER-1"}, {**row()["uc_items"][0], "sku": "OTHER-2"}])
+    assert rules.gate_line(afn, 2).sub_channel == "FBA"
+    # Easy Ship two-line order whose UC skus match neither line
+    es = {**row()["uc_items"][0], "channel": "AMAZON_EASYSHIP"}
+    nomatch = row(fulfillment_network="MFN", uc_items=[{**es, "sku": "OTHER-1"}, {**es, "sku": "OTHER-2"}])
     assert rules.gate_line(nomatch, 2).gate == "CLAIM"  # nothing on the order was put away
     nomatch["uc_items"][1]["return_received"] = True
     assert rules.gate_line(nomatch, 2).gate == "CHECK_FIRST"  # something came back: match by hand
@@ -96,3 +99,14 @@ def test_claims_group_by_order():
     claims, dropped = rules.build_claims([a, b])
     c = claims["401-1"]
     assert len(c.lines) == 2 and c.window.anchor == date(2026, 9, 28) and c.value_inr == 1890.0
+
+
+def test_mixed_fba_and_flex_order_never_claims_the_fba_line():
+    # order: a Flex unit (in UC, not refunded) + an FBA unit (not in UC, refunded)
+    flex_uc = [{"channel": "AMAZON_FLEX_API", "item_code": "", "sku": "10001558-6XL",
+                "return_received": False, "rto_received": False, "return_open": False}]
+    flex = row(order_item_id="1", first_refund_at=None, refund_principal=0, uc_items=flex_uc)
+    fba = row(order_item_id="2", sku="P10009999-XL", uc_items=flex_uc)
+    claims, _ = rules.build_claims([flex, fba])
+    assert claims == {}
+    assert rules.gate_line(fba, 2).sub_channel == "FBA"

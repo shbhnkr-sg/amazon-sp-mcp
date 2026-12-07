@@ -76,22 +76,25 @@ class Window:
         return (today - self.anchor).days
 
 
-def sub_channel(row: dict, uc_items: list[dict]) -> str:
-    """FLEX / EASYSHIP / MFN / FBA / UNKNOWN, recon order: FC first, then UC channel, then the
-    SP-API fulfilment network (Flex is AFN too, so AFN alone never means Flex)."""
+def sub_channel(row: dict, matched: list[dict]) -> str:
+    """FLEX / EASYSHIP / MFN / FBA / UNKNOWN for ONE Amazon line, from the UC items matched to that
+    line (never the whole order: an order can mix FBA and Flex units). Flex is AFN in SP-API like
+    FBA, but only Flex units exist in Unicommerce, so an AFN line with no UC item is FBA."""
     fcs = {f.strip().upper() for f in (row.get("fc") or "").split(",") if f.strip()}
-    uc_ch = {i.get("channel") for i in uc_items}
+    uc_ch = {i.get("channel") for i in matched}
     net = (row.get("fulfillment_network") or row.get("fulfillment_channel") or "").upper()
     if FLEX_FC in fcs or uc_ch & UC_FLEX:
         return "FLEX"
     if fcs:
         return "FBA"
-    if net == "MFN" or "AMAZON_EASYSHIP" in uc_ch:
-        return "EASYSHIP" if "AMAZON_EASYSHIP" in uc_ch else "MFN"
-    if net == "AFN":
-        return "FBA"
+    if "AMAZON_EASYSHIP" in uc_ch:
+        return "EASYSHIP"
     if "AMAZON_IN" in uc_ch:
         return "MFN"
+    if net == "MFN":
+        return "MFN"
+    if net == "AFN":
+        return "FBA"
     return "UNKNOWN"
 
 
@@ -141,7 +144,8 @@ class LineVerdict:
 
 def gate_line(row: dict, lines_in_order: int) -> LineVerdict:
     uc_items = row.get("uc_items") or []
-    ch = sub_channel(row, uc_items)
+    items, how = match_uc(row, uc_items, lines_in_order)
+    ch = sub_channel(row, items)
     principal = -float(row.get("refund_principal") or 0)  # refunds are negative in SP-API
     tax = -float(row.get("refund_tax") or 0)
     value = round(principal + tax, 2) if principal else round(-float(row.get("refund_total") or 0), 2)
@@ -151,6 +155,8 @@ def gate_line(row: dict, lines_in_order: int) -> LineVerdict:
         return LineVerdict(str(row["order_id"]), str(row.get("order_item_id") or ""),
                            str(row.get("sku") or ""), ch, row["first_refund_at"], value, gate, reason, how)
 
+    if row.get("first_refund_at") is None:
+        return v(SKIP, "not refunded")
     if ch not in SAFET_CHANNELS:
         return v(SKIP, f"not a SAFE-T channel ({ch})")
     if principal <= 0:
@@ -162,13 +168,12 @@ def gate_line(row: dict, lines_in_order: int) -> LineVerdict:
     reimb = _reimbursed(row, row.get("reimbursements") or [], lines_in_order)
     if reimb > 0:
         return v(DROP, f"reimbursed Rs {reimb:.0f}")
-    items, how = match_uc(row, uc_items, lines_in_order)
     got = sum(1 for i in items if i.get("return_received") or i.get("rto_received"))
     if items and got == len(items):
         return v(DROP, "return received in Unicommerce", how)
     if ch == "MFN" and value > SELF_SHIP_MAX_INR:
         return v(SKIP, f"self-ship above Rs {SELF_SHIP_MAX_INR}", how)
-    if not items:
+    if not items:  # only MFN lines get here: an unmatched AFN line is FBA and skipped above
         # can't tell which UC item is this line. If nothing on the whole order came back, the
         # putaway rule still says it never reached us; if something did, a person must match it.
         back = [i for i in uc_items if i.get("return_received") or i.get("rto_received")]
@@ -215,14 +220,19 @@ class Claim:
         return ",".join(sorted({l.sub_channel for l in self.lines}))
 
 
+def lines_per_order(rows: list[dict]) -> dict[str, int]:
+    n: dict[str, int] = {}
+    for r in rows:
+        n[r["order_id"]] = n.get(r["order_id"], 0) + 1
+    return n
+
+
 def build_claims(rows: list[dict]) -> tuple[dict[str, Claim], dict[str, list[LineVerdict]]]:
     """(claims by order with at least one CLAIM/CHECK_FIRST line, dropped lines by order).
 
     An order whose every SAFE-T line is DROP shows up only in the second dict; the store uses it
     to retire claims it was watching."""
-    per_order: dict[str, int] = {}
-    for r in rows:
-        per_order[r["order_id"]] = per_order.get(r["order_id"], 0) + 1
+    per_order = lines_per_order(rows)
     claims: dict[str, Claim] = {}
     dropped: dict[str, list[LineVerdict]] = {}
     for r in rows:

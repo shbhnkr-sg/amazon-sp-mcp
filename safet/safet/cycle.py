@@ -72,6 +72,14 @@ def detect(store: Store, det: Detection, today: date) -> dict:
                                                 paid_inr=amt, paid_at=today.isoformat())
             elif any("received" in d.reason for d in ds):
                 out["return_after_claim"] += store.add_flag(oid, "RETURN_AFTER_CLAIM", "detect", reasons)
+    # active claims whose order is still in the data but no longer has a SAFE-T line (a rule
+    # changed, e.g. the line turned out to be FBA): retire them
+    in_data = {r["order_id"] for r in det.rows}
+    for row in store.by_state(*ACTIVE):
+        if row["order_id"] in in_data and row["order_id"] not in seen:
+            seen.add(row["order_id"])
+            out["dropped"] += store.transition(row["order_id"], "DROPPED", "detect",
+                                               "no SAFE-T line left on the order", expect=ACTIVE)
     # active claims that fell out of the data (beyond the lookback): lapse them once past due
     for row in store.by_state(*ACTIVE):
         if row["order_id"] not in seen and row["last_try"] and date.fromisoformat(row["last_try"]) < today:
@@ -140,8 +148,11 @@ def claim_ratio(store: Store, det: Detection, today: date) -> tuple[float, int, 
     """(ratio, claims filed in 90 days, SAFE-T refunded orders in 90 days)."""
     since = today - timedelta(days=90)
     refunded = set()
+    n = rules.lines_per_order(det.rows)
     for r in det.rows:
-        ch = rules.sub_channel(r, r.get("uc_items") or [])
+        if r.get("first_refund_at") is None:
+            continue
+        ch = rules.gate_line(r, n[r["order_id"]]).sub_channel
         if ch in rules.SAFET_CHANNELS and rules.anchor_date(r["first_refund_at"]) >= since:
             refunded.add(r["order_id"])
     filed = store.filed_since(since)

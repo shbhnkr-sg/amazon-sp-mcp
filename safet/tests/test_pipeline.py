@@ -278,3 +278,16 @@ def test_putaway_and_courier_signals(s, wh):
     assert st.get("411-K") is None
     l = st.get("412-L")
     assert l["gate"] == "CLAIM" and "courier says delivered" in l["gate_reason"]
+
+
+def test_mixed_order_fba_line_is_not_a_safet_claim(s, wh):
+    with psycopg.connect(wh, autocommit=True) as c:
+        w = Wh.__new__(Wh)
+        w.c, w.now, w.n = c, NOW, 200
+        w.sale("413-M", "13", "P10001558-6XL", "AFN")  # Flex unit, kept
+        w.sale("413-M", "14", "P10009999-XL", "AFN")   # FBA unit, refunded, never in UC
+        w.refund("413-M", "14", "P10009999-XL", "AFN", at_day(70))
+        w.uc("413-M", "AMAZON_FLEX_API", [{"sku": "10001558-6XL"}])
+    st = Store(s.db_path)
+    cycle.detect(st, detect.load(s, NOW), TODAY)
+    assert st.get("413-M") is None

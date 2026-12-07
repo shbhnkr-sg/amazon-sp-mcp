@@ -80,5 +80,6 @@ select line.order_id, line.order_item_id, line.sku, line.fulfillment_network,
 from line
 left join reimb on reimb.order_id = line.order_id
 left join serrac on serrac.order_id = line.order_id
-where line.first_refund_at is not null
-order by line.first_refund_at, line.order_id, line.order_item_id
+-- every line of the order is returned, refunded or not: the rules need the order's line count to
+-- avoid matching a refunded FBA line to a sibling Flex line's Unicommerce item
+order by line.order_id, line.order_item_id
