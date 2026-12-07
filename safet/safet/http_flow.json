@@ -4,7 +4,7 @@
   "single_line_only": true,
   "headers": {"accept": "application/json, text/plain, */*", "content-type": "application/json",
               "origin": "{base}", "referer": "{base}/safet-claims/create-v2"},
-  "description": "Amazon refunded the buyer on {refund_date} for order {order_id} ({title}). The return never reached our warehouse: there is no return receipt in our WMS as of {today}.",
+  "description": "Amazon refunded the buyer on {refund_date} for order {order_id} ({title}). The return was not delivered to our warehouse as of {today}.",
   "steps": [
     {"name": "eligibility", "method": "POST", "url": "{base}/safet-claims/disputemanagement/eligibility",
      "json": {"entityType": "orderId", "entityId": "{order_id}", "claimType": "SAFET"},
