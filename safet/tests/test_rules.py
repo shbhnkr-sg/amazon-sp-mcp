@@ -110,3 +110,12 @@ def test_mixed_fba_and_flex_order_never_claims_the_fba_line():
     claims, _ = rules.build_claims([flex, fba])
     assert claims == {}
     assert rules.gate_line(fba, 2).sub_channel == "FBA"
+
+
+def test_cancelled_unpacked_uc_item_does_not_make_a_line_flex():
+    gone = [{"channel": "AMAZON_FLEX_API", "item_code": "", "sku": "10001647-6XL", "status": "CANCELLED",
+             "packed": False, "return_received": False, "rto_received": False, "return_open": False}]
+    v = rules.gate_line(row(sku="P10001647-6XL", uc_items=gone), 1)
+    assert v.sub_channel == "FBA" and v.gate == "SKIP"
+    packed = [{**gone[0], "packed": True}]  # cancelled after packing: still a Flex unit
+    assert rules.gate_line(row(sku="P10001647-6XL", uc_items=packed), 1).sub_channel == "FLEX"

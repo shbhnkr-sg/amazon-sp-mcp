@@ -30,6 +30,7 @@ uci as (
            'item_code', i.channel_sale_order_item_code,
            'sku', upper(coalesce(nullif(i.bundle_sku_code, ''), i.item_sku)),
            'status', i.status_code,
+           'packed', coalesce(i.shipping_package_code, '') <> '',
            -- a putaway code on the return counts as received even if the status was never moved;
            -- so does an inventory type (GOOD/BAD_INVENTORY) on the customer-return item
            'return_received', coalesce(sr.status_code = 'COMPLETE' or coalesce(sr.putaway_code, '') <> '', false)

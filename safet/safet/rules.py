@@ -142,8 +142,14 @@ class LineVerdict:
         return d
 
 
+def live_uc_items(uc_items: list[dict]) -> list[dict]:
+    """Drop UC items cancelled before they were ever packed: when Amazon moves a unit to FBA,
+    Unicommerce cancels its Flex item, which then proves nothing about the line."""
+    return [i for i in uc_items if not (i.get("status") == "CANCELLED" and i.get("packed") is False)]
+
+
 def gate_line(row: dict, lines_in_order: int) -> LineVerdict:
-    uc_items = row.get("uc_items") or []
+    uc_items = live_uc_items(row.get("uc_items") or [])
     items, how = match_uc(row, uc_items, lines_in_order)
     ch = sub_channel(row, items)
     principal = -float(row.get("refund_principal") or 0)  # refunds are negative in SP-API
