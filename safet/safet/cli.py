@@ -133,6 +133,7 @@ def main(argv=None) -> int:
     s = Settings()
     today = date.fromisoformat(a.today) if a.today else cycle.today_ist()
     st = Store(s.db_path)
+    import_filed(st, SEED, s.data_dir / "filed_outside.csv")
 
     if a.cmd == "cycle":
         print(json.dumps(run_cycle(s, today), indent=1, default=str))

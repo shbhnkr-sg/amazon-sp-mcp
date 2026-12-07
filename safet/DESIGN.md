@@ -61,3 +61,10 @@ browser step for filing.
 - Approval: `APPROVAL_MODE=manual` at launch, `auto` with a value cap once the first dry runs
   look right. Web page + CLI. Every transition is an event row with actor and reason.
 - Scope: SAFE-T return-not-received for FLEX / EASYSHIP / MFN. FBA claims stay in the recon.
+
+## Rulings after the first live run (2026-12-07)
+
+- **Putaway is the receipt (Rid).** A line counts as received only if its return or RTO package in Unicommerce has a putaway code, or the customer-return item has a stock grade. No putaway (and no SAFE-T claim yet) means the item never reached us, whatever the courier status or an open reverse pickup says. Those notes stay on the claim, but they no longer hold it. Item status in Unicommerce is stale (RTO items stay DISPATCHED after putaway), so it is never read.
+- **Unmatched UC item.** If a multi-line order's UC item can't be matched to the Amazon line by SKU, the claim is filed when nothing on the order was put away. If part of the order came back, a person matches it (CHECK_FIRST).
+- **Partial SAFE-T payout ends the claim.** Amazon allows one SAFE-T claim per order, so a payout on the order means a claim was already decided. 3 of 4 such orders in the first run were paid under 20% of the refund. Contesting the amount is an appeal (5 business days from the decision), which stays manual.
+- **Join check.** The first run agreed with fin-engine `putaway_check.py` on all 25 put-away orders in the lookback (same join: return code = item `reverse_pickup_code`, or `shipping_package_code` for Courier Returned).

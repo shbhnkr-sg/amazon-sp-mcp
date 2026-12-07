@@ -43,9 +43,10 @@ def wh(pg_dsn):
         w.uc("404-D", "AMAZON_FLEX_API", FLEX)
         # E: FBA (no UC order) -> not SAFE-T
         w.sale("405-E", "5", "P10001558-6XL", "AFN"); w.refund("405-E", "5", "P10001558-6XL", "AFN", at_day(70))
-        # F: Easy Ship, day 71, reverse pickup open -> CHECK_FIRST
+        # F: Easy Ship, day 71, 2 units: one put away, one pickup still open -> CHECK_FIRST
         w.sale("406-F", "6", "10001558-6XL", "MFN"); w.refund("406-F", "6", "10001558-6XL", "MFN", at_day(71))
-        w.uc("406-F", "AMAZON_EASYSHIP", [{"sku": "10001558-6XL", "item_code": "6", "return_open": True}])
+        w.uc("406-F", "AMAZON_EASYSHIP", [{"sku": "10001558-6XL", "item_code": "6", "return_open": True},
+                                          {"sku": "10001558-6XL", "item_code": "6", "return_received": True}])
         # G: partial refund -> skip
         w.sale("407-G", "7", "P10001558-6XL", "AFN"); w.refund("407-G", "7", "P10001558-6XL", "AFN", at_day(70), price=200, tax=10)
         w.uc("407-G", "AMAZON_FLEX_API", FLEX)
@@ -269,11 +270,11 @@ def test_putaway_and_courier_signals(s, wh):
         # K: return status never moved but UC put the item into inventory -> no claim
         w.sale("411-K", "11", "P10001558-6XL", "AFN"); w.refund("411-K", "11", "P10001558-6XL", "AFN", at_day(70))
         w.uc("411-K", "AMAZON_FLEX_API", [{"sku": "10001558-6XL", "cir_inventory": "BAD_INVENTORY"}])
-        # L: courier says RTO delivered to us, nothing put away -> a person checks first
+        # L: courier says RTO delivered to us, nothing put away -> never reached us, claim
         w.sale("412-L", "12", "P10001558-6XL", "AFN"); w.refund("412-L", "12", "P10001558-6XL", "AFN", at_day(70))
         w.uc("412-L", "AMAZON_FLEX_API", [{"sku": "10001558-6XL", "rto_courier": True}])
     st = Store(s.db_path)
     cycle.detect(st, detect.load(s, NOW), TODAY)
     assert st.get("411-K") is None
     l = st.get("412-L")
-    assert l["gate"] == "CHECK_FIRST" and "courier says delivered" in l["gate_reason"]
+    assert l["gate"] == "CLAIM" and "courier says delivered" in l["gate_reason"]

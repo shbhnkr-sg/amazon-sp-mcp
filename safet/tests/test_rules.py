@@ -66,15 +66,21 @@ def test_receipts_reimbursements_and_payouts_drop():
 
 
 def test_check_first_cases():
+    # no putaway = never reached us (Rid's rule): an open pickup or a courier "delivered" still files
     opened = row(uc_items=[{**row()["uc_items"][0], "return_open": True}])
-    assert rules.gate_line(opened, 1).gate == "CHECK_FIRST"
+    v = rules.gate_line(opened, 1)
+    assert v.gate == "CLAIM" and "reverse pickup open" in v.reason
+    courier = row(uc_items=[{**row()["uc_items"][0], "courier_delivered": True}])
+    assert rules.gate_line(courier, 1).gate == "CLAIM"
     two = row(uc_items=[row()["uc_items"][0], {**row()["uc_items"][0], "return_received": True}])
     v = rules.gate_line(two, 1)
     assert v.gate == "CHECK_FIRST" and "1 of 2" in v.reason
     # a two-line order whose UC sku matches neither: cannot tell which item came back
     nomatch = row(uc_items=[{**row()["uc_items"][0], "sku": "OTHER-1"}])
     nomatch["uc_items"].append({**row()["uc_items"][0], "sku": "OTHER-2", "channel": "AMAZON_FLEX_API"})
-    assert rules.gate_line(nomatch, 2).gate == "CHECK_FIRST"
+    assert rules.gate_line(nomatch, 2).gate == "CLAIM"  # nothing on the order was put away
+    nomatch["uc_items"][1]["return_received"] = True
+    assert rules.gate_line(nomatch, 2).gate == "CHECK_FIRST"  # something came back: match by hand
 
 
 def test_partial_refund_skipped():

@@ -169,14 +169,22 @@ def gate_line(row: dict, lines_in_order: int) -> LineVerdict:
     if ch == "MFN" and value > SELF_SHIP_MAX_INR:
         return v(SKIP, f"self-ship above Rs {SELF_SHIP_MAX_INR}", how)
     if not items:
-        return v(CHECK_FIRST, "no Unicommerce item matched this line", how)
+        # can't tell which UC item is this line. If nothing on the whole order came back, the
+        # putaway rule still says it never reached us; if something did, a person must match it.
+        back = [i for i in uc_items if i.get("return_received") or i.get("rto_received")]
+        if uc_items and not back:
+            return v(CLAIM, "refunded, nothing on the order put away (UC item not matched by SKU)", "order-none-back")
+        return v(CHECK_FIRST, "UC item not matched and part of the order was put away", how)
     if got:
         return v(CHECK_FIRST, f"{got} of {len(items)} units received in Unicommerce", how)
+    # Rid, 2026-12-07: no putaway in Unicommerce (and no SAFE-T claim yet) means it never reached
+    # us, whatever the courier or an open reverse pickup says. Those notes stay on the claim.
+    notes = []
     if any(i.get("courier_delivered") for i in items):
-        return v(CHECK_FIRST, "courier says delivered to us but no putaway in Unicommerce: check the warehouse", how)
+        notes.append("courier says delivered, no putaway")
     if any(i.get("return_open") for i in items):
-        return v(CHECK_FIRST, "Unicommerce reverse pickup open: return may be in transit", how)
-    return v(CLAIM, "refunded, no return or reimbursement", how)
+        notes.append("reverse pickup open, no putaway")
+    return v(CLAIM, "refunded, no putaway or reimbursement" + (f" ({'; '.join(notes)})" if notes else ""), how)
 
 
 @dataclass
