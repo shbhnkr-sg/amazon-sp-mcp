@@ -120,62 +120,109 @@ def import_cookies(s: Settings, path: Path) -> int:
     return len(cookies)
 
 
+# -- credentials ------------------------------------------------------------------------------
+SECRET_KEYS = {"email": ("SC_EMAIL", "amazon_email"), "password": ("SC_PASSWORD", "amazon_password"),
+               "totp": ("SC_TOTP_SECRET", "amazon_totp_secret")}
+
+
+def credentials() -> dict:
+    """SC_EMAIL / SC_PASSWORD / SC_TOTP_SECRET, else SC_SECRETS_FILE: a JSON file with the
+    amazon-auto-review key names (amazon_email, amazon_password, amazon_totp_secret).
+    Values are never logged."""
+    out = {k: os.environ.get(env, "") for k, (env, _) in SECRET_KEYS.items()}
+    path = os.environ.get("SC_SECRETS_FILE", "")
+    if path and Path(path).is_file() and not all(out.values()):
+        d = json.loads(Path(path).read_text())
+        for k, (_, key) in SECRET_KEYS.items():
+            out[k] = out[k] or str(d.get(key) or "")
+    return out
+
+
 # -- the one browser: sign in -------------------------------------------------------------------
-def _rx(p: str) -> re.Pattern:
-    return re.compile(p, re.I)
+# The same sign-in path as amazon-auto-review on findtrades: email -> continue -> password ->
+# TOTP -> account picker (India). Headed Chromium under Xvfb in the container, like that bot's
+# visible browser, with the automation flag off.
+CAPTCHA_RX = re.compile(r"captcha|enter the characters|solve this puzzle", re.I)
+
+
+def _visible(page, sel: str, timeout_ms: int = 8000) -> bool:
+    try:
+        page.locator(sel).first.wait_for(state="visible", timeout=timeout_ms)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _check_captcha(page) -> None:
+    try:
+        if CAPTCHA_RX.search(page.inner_text("body", timeout=3000)):
+            raise LoginFailed("NEEDS_HUMAN", "Amazon showed a captcha at sign-in")
+    except LoginFailed:
+        raise
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def browser_login(s: Settings, timeout_s: int = 120) -> int:  # pragma: no cover - needs Amazon
-    """Headless sign-in through the proxy with the SC_* credentials from safet.env; saves cookies.
+    """Sign in through the proxy with the stored credentials and save the cookies.
     Raises LoginFailed(NEEDS_LOGIN | NEEDS_HUMAN). Never solves a captcha."""
     from playwright.sync_api import sync_playwright
 
-    email, pw, totp = (os.environ.get(k, "") for k in ("SC_EMAIL", "SC_PASSWORD", "SC_TOTP_SECRET"))
-    if not (email and pw):
-        raise LoginFailed("NEEDS_LOGIN", "Seller Central session expired and SC_EMAIL / SC_PASSWORD are not set; "
-                                         "run `safet login` with them, or `safet import-cookies`")
+    cred = credentials()
+    if not (cred["email"] and cred["password"]):
+        raise LoginFailed("NEEDS_LOGIN", "Seller Central session expired and no sign-in credentials are set "
+                                         "(SC_SECRETS_FILE or SC_EMAIL / SC_PASSWORD); or run `safet import-cookies`")
     proxy = proxy_url(s)
     sess = load_session(s)
     with sync_playwright() as p:
         b = p.chromium.launch(headless=s.headless, executable_path=os.environ.get("CHROMIUM_PATH") or None,
-                              proxy={"server": proxy} if proxy else None)
+                              proxy={"server": proxy} if proxy else None,
+                              args=["--disable-blink-features=AutomationControlled"])
         try:
-            ctx = b.new_context(locale="en-IN", timezone_id="Asia/Kolkata", user_agent=sess["user_agent"],
-                                viewport={"width": 1366, "height": 900})
+            ctx = b.new_context(locale="en-IN", timezone_id="Asia/Kolkata", proxy={"server": proxy} if proxy else None, viewport={"width": 1366, "height": 900})
             if sess["cookies"]:  # keeps the device cookie, so Amazon sees a known browser
                 ctx.add_cookies([{k: v for k, v in c.items() if k in ("name", "value", "domain", "path")}
                                  for c in sess["cookies"] if c.get("domain")])
             ctx.set_default_timeout(20000)
             page = ctx.new_page()
-            page.goto(s.seller_central.rstrip("/") + "/home", wait_until="domcontentloaded")
+            page.goto(s.seller_central.rstrip("/") + "/gp/homepage.html", wait_until="domcontentloaded")
             if SIGNIN_RX.search(page.url):
-                body = page.inner_text("body")
-                if _rx("captcha|enter the characters|solve this puzzle").search(body):
-                    raise LoginFailed("NEEDS_HUMAN", "Amazon showed a captcha at sign-in")
-                box = page.get_by_label(_rx("email|mobile"))
-                if box.count() and box.first.is_visible():
-                    box.first.fill(email)
-                    page.get_by_role("button", name=_rx("continue")).first.click()
-                page.get_by_label(_rx("password")).first.fill(pw)
-                page.get_by_role("button", name=_rx("sign in")).first.click()
+                _check_captcha(page)
+                if _visible(page, "#ap_email", 4000):
+                    page.fill("#ap_email", cred["email"])
+                    if _visible(page, "#continue", 2000):
+                        page.click("#continue")
+                if not _visible(page, "#ap_password"):
+                    _check_captcha(page)
+                    raise LoginFailed("NEEDS_HUMAN", "no password box on the sign-in page")
+                page.fill("#ap_password", cred["password"])
+                page.click("#signInSubmit")
                 page.wait_for_load_state("domcontentloaded")
-                if re.search("/ap/mfa", page.url) or page.get_by_label(_rx("otp|code")).count():
-                    if not totp:
-                        raise LoginFailed("NEEDS_LOGIN", "Amazon asked for a two-step code and SC_TOTP_SECRET is not set")
+                if _visible(page, "#auth-mfa-otpcode", 10000):
+                    if not cred["totp"]:
+                        raise LoginFailed("NEEDS_LOGIN", "Amazon asked for a two-step code and no TOTP secret is set")
                     import pyotp
 
-                    page.get_by_label(_rx("otp|code")).first.fill(pyotp.TOTP(totp).now())
-                    page.get_by_role("button", name=_rx("sign in|submit|verify")).first.click()
+                    page.fill("#auth-mfa-otpcode", pyotp.TOTP(cred["totp"]).now())
+                    page.click("#auth-signin-button")
                     page.wait_for_load_state("domcontentloaded")
             deadline = time.monotonic() + timeout_s
-            while time.monotonic() < deadline:  # account / marketplace pickers settle on a sellercentral page
-                if "sellercentral" in page.url and not SIGNIN_RX.search(page.url):
-                    break
-                if _rx("captcha|enter the characters|solve this puzzle").search(page.inner_text("body")):
-                    raise LoginFailed("NEEDS_HUMAN", "Amazon showed a captcha at sign-in")
+            while time.monotonic() < deadline:
+                if SIGNIN_RX.search(page.url):
+                    _check_captcha(page)
+                elif "sellercentral" in page.url:
+                    india = page.get_by_role("button", name="India", exact=True)
+                    if india.count():  # account / marketplace picker
+                        india.first.click()
+                        page.locator(".full-page-account-switcher-button").first.click()
+                        page.wait_for_load_state("domcontentloaded")
+                        continue
+                    if not re.search(r"account-switcher|/ap/", page.url):
+                        break
                 page.wait_for_timeout(1000)
             else:
                 raise LoginFailed("NEEDS_LOGIN", "sign-in did not complete (Amazon asked for more)")
+            page.wait_for_timeout(2000)
             cookies = ctx.cookies()
             ua = page.evaluate("navigator.userAgent")
         finally:

@@ -231,3 +231,20 @@ def test_import_cookies_formats(s, tmp_path):
     d = load_session(s)
     assert d["cookies"][0]["httpOnly"] and d["source"] == "import:c.txt"
     assert oct(os.stat(s.session_path).st_mode & 0o777) == "0o600"
+
+
+def test_credentials_from_amazon_auto_review_secrets_file(tmp_path, monkeypatch):
+    from safet.session import credentials
+
+    for k in ("SC_EMAIL", "SC_PASSWORD", "SC_TOTP_SECRET"):
+        monkeypatch.delenv(k, raising=False)
+    f = tmp_path / "secrets.json"
+    f.write_text(json.dumps({"amazon_email": "e", "amazon_password": "p", "amazon_totp_secret": "t",
+                             "twilio_auth_token": "unused"}))
+    monkeypatch.setenv("SC_SECRETS_FILE", str(f))
+    assert credentials() == {"email": "e", "password": "p", "totp": "t"}
+    monkeypatch.setenv("SC_PASSWORD", "env-wins")
+    assert credentials()["password"] == "env-wins"
+    monkeypatch.setenv("SC_SECRETS_FILE", str(tmp_path))  # docker makes a directory for a missing file
+    monkeypatch.delenv("SC_PASSWORD")
+    assert credentials() == {"email": "", "password": "", "totp": ""}

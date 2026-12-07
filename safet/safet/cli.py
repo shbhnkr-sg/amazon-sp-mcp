@@ -11,6 +11,7 @@
   safet login                 headless sign-in on vm144 (SC_* from safet.env, via SC_PROXY); saves cookies
   safet import-cookies FILE   use cookies exported from a browser someone signed in with
   safet session               where the cookies came from and when (no values)
+  safet capture [ORDER]       record the SAFE-T page's own calls (never presses Continue or Submit)
   safet parity CLAIMS_DUE.csv compare open claims with fin-engine claims_due output
 """
 
@@ -197,6 +198,10 @@ def main(argv=None) -> int:
         from .session import import_cookies
 
         print(f"{import_cookies(s, Path(a.args[0]))} amazon.in cookies saved to {s.session_path}")
+    elif a.cmd == "capture":
+        from .capture import capture
+
+        print(f"saved to {capture(s, a.args[0] if a.args else None)}")
     elif a.cmd == "session":
         from .session import load_session
 

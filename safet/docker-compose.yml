@@ -13,6 +13,8 @@ services:
       - ./safet.env
     volumes:
       - ./safet-data:/data   # SQLite state, audit trail, Seller Central cookies; back this up
+      # Seller Central sign-in (amazon_email / amazon_password / amazon_totp_secret), chmod 600
+      - ${SC_SECRETS_HOST_FILE:-~/.config/safet/sc.json}:/run/secrets/sc.json:ro
     ports:
       - "3110:3110"          # approval page, token-guarded; LAN / tailnet only
     logging:

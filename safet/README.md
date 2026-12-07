@@ -40,11 +40,13 @@ The harness runs on vm144. It reads the warehouse on dockerhost over tailscale (
 ssh vm144
 git clone https://github.com/shbhnkr-sg/amazon-sp-mcp && cd amazon-sp-mcp   # ../.env holds the LWA_* keys
 cd safet
-cp safet.env.example safet.env        # DSN password, APPROVAL_TOKEN, SC_PROXY, SC_* sign-in
+cp safet.env.example safet.env        # DSN password, APPROVAL_TOKEN, SC_PROXY
+# ~/.config/safet/sc.json: amazon_email / amazon_password / amazon_totp_secret, chmod 600
 chmod 600 safet.env
 mkdir -p safet-data && sudo chown 1000 safet-data
 docker compose up -d --build
-docker compose exec safet safet login   # headless sign-in through the proxy, saves cookies
+docker compose exec safet xvfb-run -a safet login   # sign-in through the proxy, saves cookies
+docker compose exec safet xvfb-run -a safet capture <order>   # record the SAFE-T calls
 docker compose exec safet safet cycle   # first run by hand
 ```
 
@@ -52,11 +54,15 @@ The approval page is at `http://vm144:3110/?t=<APPROVAL_TOKEN>`. It lists each c
 
 ### Seller Central session
 
-`safet login` starts headless Chromium inside the container, goes through `SC_PROXY`, signs in with `SC_EMAIL` / `SC_PASSWORD` and a code from `SC_TOTP_SECRET`, and saves the cookies to `safet-data/seller-central-session.json` (mode 600). The filer reuses them for plain HTTP calls. When Amazon sends the sign-in page mid-run, the filer signs in again once (only before a submit) and carries on. If that fails, the digest asks for `safet login`. The harness never solves a captcha: a captcha stops the run as NEEDS_HUMAN.
+`safet login` starts Chromium on a virtual display inside the container (xvfb), goes through `SC_PROXY`, and signs in the same way the amazon-auto-review bot on findtrades does: email, password, then a TOTP code, then the India account picker. It saves the cookies to `safet-data/seller-central-session.json` (mode 600), and the filer reuses them for plain HTTP calls. When Amazon sends the sign-in page mid-run, the filer signs in again once (only before a submit) and carries on. If that fails, the digest asks for `safet login`. The harness never solves a captcha: a captcha stops the run as NEEDS_HUMAN.
 
-Without the SC_* values, sign in in any browser and export the amazon.in cookies (Cookie-Editor JSON or cookies.txt), then run `safet import-cookies <file>`. `safet session` shows when and how the cookies were saved, without printing them.
+Credentials come from a JSON file with amazon-auto-review's key names (`amazon_email`, `amazon_password`, `amazon_totp_secret`), at `~/.config/safet/sc.json` on vm144 (chmod 600, owned by uid 1000), which compose mounts read-only as `SC_SECRETS_FILE`. `SC_EMAIL` / `SC_PASSWORD` / `SC_TOTP_SECRET` override it. Without either, sign in in any browser, export the amazon.in cookies (Cookie-Editor JSON or cookies.txt) and run `safet import-cookies <file>`. `safet session` shows when and how the cookies were saved, without printing them.
 
-`SC_PROXY` is required. With no value, filing and sign-in refuse to start. `SC_PROXY=direct` turns the proxy off, which is meant for tests only.
+`SC_PROXY` is required (`http://100.112.109.66:8888`, the `spf-proxy` tinyproxy on dockerhost, which accepts only vm144). With no value, filing and sign-in refuse to start, so nothing ever leaves from vm144's own Oracle IP. `SC_PROXY=direct` turns the proxy off, which is meant for tests only.
+
+### Calibrating the HTTP calls
+
+`safet capture [ORDER]` opens Manage SAFE-T claims with the saved cookies, records every call the page makes, opens the new-claim form and, given an order, types it and presses only "Check eligibility". It never presses Continue or Submit. It also lists the API paths found in the page's scripts. The output goes to `safet-data/audit/capture/<time>/` with cookies and tokens masked, and it is what `http_flow.json` is written from. The submit call itself is read from the page's scripts, or from one claim filed by hand.
 
 ### Rollout
 
