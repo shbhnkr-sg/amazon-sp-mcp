@@ -6,7 +6,7 @@ ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/opt/venv \
 
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
-RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 xvfb xauth && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 xvfb xauth tini && rm -rf /var/lib/apt/lists/*
 RUN uv sync --frozen --no-dev --no-install-project
 # Chromium + its system libraries, matched to the locked Playwright version
 RUN playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/*
@@ -20,4 +20,7 @@ USER safet
 # amazon-auto-review bot's visible browser. Filing itself never uses a browser.
 ENV SAFET_DATA=/data HEADLESS=false
 EXPOSE 3110
+# xvfb-run hangs as PID 1 (it waits for a signal Xvfb never sends), so tini is PID 1 for every
+# container, one-offs included.
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["xvfb-run", "-a", "safet", "worker"]
