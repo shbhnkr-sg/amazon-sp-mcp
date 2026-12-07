@@ -62,7 +62,7 @@ def capture(s: Settings, order_id: str | None = None) -> Path:  # pragma: no cov
         page.on("response", on_response)
         steps = []
         try:
-            page.goto(s.seller_central.rstrip("/") + "/safet-claims/listing", wait_until="networkidle")
+            page.goto(s.seller_central.rstrip("/") + "/safet-claims", wait_until="networkidle")
             steps.append({"step": "listing", "url": page.url})
             if SIGNIN_RX.search(page.url):
                 steps.append({"stop": "sign-in page: run `safet login` first"})
@@ -81,20 +81,31 @@ def capture(s: Settings, order_id: str | None = None) -> Path:  # pragma: no cov
                         hdr.first.click()
                     page.get_by_text(re.compile(r"easy ship\s*/\s*self ship\s*/\s*seller flex", re.I)).first.click()
                     steps.append({"step": "fulfilment"})
-                    # "Next" only moves from the channel picker to the order box; nothing is filed here
-                    nxt = page.locator("kat-button", has_text=re.compile(r"^\s*next\s*$", re.I))
-                    if nxt.count():
-                        nxt.first.click()
-                        page.wait_for_load_state("networkidle")
-                        steps.append({"step": "next_to_order_box"})
+                    # "Next" only moves from the channel picker to the order box; nothing is filed here.
+                    # kat-button is a Katal web component: click the <button> in its shadow root.
+                    page.wait_for_timeout(500)
+                    clicked = False
+                    for sel in ('kat-button[label="Next"] >> button', 'kat-button[label="Next"]'):
+                        loc = page.locator(sel)
+                        if loc.count():
+                            loc.first.click()
+                            clicked = True
+                            break
+                    if not clicked:
+                        page.get_by_role("button", name=re.compile(r"^\s*next\s*$", re.I)).first.click()
+                    page.wait_for_load_state("networkidle")
+                    steps.append({"step": "next_to_order_box", "url": page.url})
+                    (out / "order-step.html").write_text(page.content())
+                    page.screenshot(path=str(out / "order-step.png"), full_page=True)
                     radio = page.locator('kat-radiobutton[value="orderId"]')
                     if radio.count():
                         radio.first.click()
-                    box = page.locator('input[name="orderIdOrTrackingId"]')
-                    if not box.count():
-                        box = page.get_by_label(re.compile(r"order", re.I))
+                    box = page.locator('input[name="orderIdOrTrackingId"], kat-input[name="orderIdOrTrackingId"] >> input')
+                    box.first.wait_for(state="visible", timeout=15000)
                     box.first.fill(order_id)
                     btn = page.locator("button.check-eligibility-btn")
+                    if not btn.count():
+                        btn = page.locator('kat-button[label="Check Eligibility"] >> button')
                     if not btn.count():
                         btn = page.get_by_role("button", name=re.compile(r"check eligibility", re.I))
                     btn.first.click()
@@ -107,6 +118,7 @@ def capture(s: Settings, order_id: str | None = None) -> Path:  # pragma: no cov
                 page.screenshot(path=str(out / "eligibility.png"), full_page=True)
             # API-looking paths in the page's own bundles
             paths: dict[str, list[str]] = {}
+            snippets: dict[str, list[dict]] = {}
             for url in sorted(scripts):
                 try:
                     txt = page.request.get(url).text()
@@ -115,7 +127,12 @@ def capture(s: Settings, order_id: str | None = None) -> Path:  # pragma: no cov
                 found = sorted(set(API_RX.findall(txt)))
                 if found:
                     paths[url] = found
+                # the code around the claim calls shows their payloads without sending anything
+                for m in re.finditer(r"disputemanagement/(eligibility|getmetadata|submit)|safet-claims/claim/", txt):
+                    snippets.setdefault(m.group(0), []).append(
+                        {"bundle": url, "at": m.start(), "code": txt[max(0, m.start() - 3000): m.end() + 3000]})
             (out / "bundle-paths.json").write_text(json.dumps(paths, indent=1))
+            (out / "bundle-snippets.json").write_text(json.dumps(snippets, indent=1))
         finally:
             (out / "calls.json").write_text(json.dumps(calls, indent=1, default=str))
             (out / "steps.json").write_text(json.dumps(steps, indent=1))
