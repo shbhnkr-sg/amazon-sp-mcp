@@ -1,10 +1,9 @@
 import json
 
-from starlette.testclient import TestClient
-
 from safet.config import Settings
 from safet.store import Store
 from safet.web import make_app
+from starlette.testclient import TestClient
 
 
 def test_approval_page(tmp_path):

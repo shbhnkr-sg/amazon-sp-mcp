@@ -4,12 +4,12 @@ from datetime import date, datetime, timedelta, timezone
 
 import psycopg
 import pytest
-
 from fakewh import Wh
-from safet import cycle, detect
 from safet.config import Settings
 from safet.store import Store
 from safet.verify import Verify, parse_events
+
+from safet import cycle, detect
 
 TODAY = date(2026, 12, 7)
 NOW = datetime(2026, 12, 7, 6, 0, tzinfo=timezone.utc)  # 11:30 IST

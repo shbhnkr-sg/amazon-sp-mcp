@@ -130,9 +130,12 @@ def find(doc: Any, spec: dict, ctx: dict) -> Any:
     root = json_path(doc, spec["in"]) if spec.get("in") else doc
     take = spec["take"]
     cands = [d for d in _dicts(root) if take in d]
+    for k, v in (spec.get("where") or {}).items():
+        cands = [d for d in cands if str(d.get(k)) == str(render(v, ctx))]
     if spec.get("match"):
         rx = re.compile(render(spec["match"], ctx), re.I)
-        hits = [d for d in cands if rx.search(_own_text(d))]
+        text = (lambda d: json.dumps(d)) if spec.get("deep") else _own_text
+        hits = [d for d in cands if rx.search(text(d))]
         if not hits and spec.get("single_ok") and len(cands) == 1:
             hits = cands
     else:
@@ -249,6 +252,13 @@ class HttpFiler:
                     val = None
             elif "cookie" in how:
                 val = r.cookies.get(how["cookie"]) or None
+            elif "map" in how:
+                m = how["map"]
+                key = ctx.get(m["var"])
+                val = m["table"].get(str(key))
+                if val is None or val == "HOLD":
+                    raise Stop(m.get("else", "NEEDS_HUMAN"),
+                               f"Amazon says {m['var']}={key}: {m.get('why', 'no filing rule for it')}; left for a person")
             elif "find" in how:
                 try:
                     val = find(r.json(), how["find"], ctx)
@@ -277,7 +287,7 @@ class HttpFiler:
              on_before_submit: Callable[[], bool] | None = None) -> FileResult:
         today = today or date.today()
         ctx = claim_context(row, self.s.seller_central, today)
-        ctx["description"] = render(self.flow.get("description", ""), ctx)
+        ctx["description"] = self.flow.get("description", "")  # rendered after eligibility, see _run
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         out = self.s.audit_dir / row["order_id"] / f"{stamp}-{self.mode}"
         log: list[dict] = []
@@ -350,4 +360,8 @@ class HttpFiler:
                 raise Stop("NEEDS_HUMAN", f"submit answered HTTP {r.status_code} without a known confirmation; "
                                           "check Manage SAFE-T claims")
             self._save(step, r, ctx)
+            # the description is filled once Amazon's own item data is in; an empty value stays a
+            # {placeholder}, which the submit guard refuses
+            ctx["description"] = render(self.flow.get("description", ""),
+                                        {k: v for k, v in ctx.items() if v not in (None, "")})
         return FileResult("NEEDS_HUMAN", "flow ended without a confirmation", None, str(out), log)

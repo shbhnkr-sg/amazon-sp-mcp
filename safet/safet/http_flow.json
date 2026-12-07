@@ -1,36 +1,35 @@
 {
   "_uncalibrated": true,
-  "_note": "SAFE-T order claim over HTTP, Seller Central India. Endpoints and request shapes come from the SAFE-T page's own bundle (main.e00c0c75.js, 2026-12-07): every call is POST JSON with the session cookies, no CSRF header. Response field names for eligibility and getmetadata are still being confirmed with `safet calibrate`; live filing refuses to run while _uncalibrated is true.",
+  "_note": "SAFE-T order claim over HTTP, Seller Central India. Contract from the SAFE-T page's own code (main.e00c0c75.js) and confirmed by read-only calls on 2026-12-07: POST JSON with the session cookies, no CSRF header. Eligibility returns the reason codes too (eligibilityMetadata.reasonCodes), so getmetadata is not called. Which subreason to file depends on Amazon's per-line eligibilityCode (subreason_by_code below); a code with no rule, or HOLD, stops for a person.",
   "signin_url_pattern": "/ap/(signin|mfa|cvf|challenge)",
   "single_line_only": true,
   "headers": {"accept": "application/json, text/plain, */*", "content-type": "application/json",
               "origin": "{base}", "referer": "{base}/safet-claims/create-v2"},
-  "description": "Buyer was refunded by Amazon on {refund_date} (order {order_id}, SKU {skus}). The return never reached our warehouse: no return receipt in our WMS as of {today}, {days} days after the refund.",
+  "description": "Amazon refunded the buyer on {refund_date} for order {order_id} ({title}). The return never reached our warehouse: there is no return receipt in our WMS as of {today}.",
   "steps": [
     {"name": "eligibility", "method": "POST", "url": "{base}/safet-claims/disputemanagement/eligibility",
      "json": {"entityType": "orderId", "entityId": "{order_id}", "claimType": "SAFET"},
      "expect_status": [200],
      "outcomes": [
+       {"pattern": "CLAIM_ALREADY_EXISTS[\\s\\S]*?\"claimId\"\\s*:\\s*\"([^\"]+)\"", "result": "ALREADY_FILED", "capture": 1},
        {"pattern": "CLAIM_ALREADY_EXISTS", "result": "ALREADY_FILED"},
        {"pattern": "OUTSIDE_CLAIM_FILING_WINDOW", "result": "INELIGIBLE"},
-       {"pattern": "\"subscription\"\\s*:\\s*false", "result": "INELIGIBLE"}
+       {"pattern": "\"subscription\"\\s*:\\s*false", "result": "INELIGIBLE"},
+       {"pattern": "\"eligibleSystemStoredIdList\"\\s*:\\s*\\[\\s*\\]", "result": "INELIGIBLE"}
      ],
      "save": {
-       "program": {"json": "program"},
-       "marketplace_id": {"json": "marketplaceId"},
-       "requester_id": {"json": "requesterList[0].requesterId"},
        "sse_id": {"find": {"in": "eligibleSystemStoredIdList", "take": "systemStoredEntityId",
-                           "match": "{order_item_id}|{sku_rx}", "single_ok": true}}
-     }},
-    {"name": "metadata", "method": "POST", "url": "{base}/safet-claims/disputemanagement/getmetadata",
-     "json": {"claimType": "SAFET", "programId": "{program}", "decryptedMarketplaceId": "{marketplace_id}",
-              "firstPartyId": "{requester_id}"},
-     "expect_status": [200],
-     "save": {
-       "reason": {"find": {"take": "reasonCode", "match": "did not receive the return|not receive.*return|returned but not received"}, "optional": true},
-       "reason_desc": {"find": {"take": "reasonDescription", "match": "did not receive the return|not receive.*return|returned but not received"}, "optional": true},
-       "subreason": {"find": {"take": "subReasonCode", "match": "refunded but not returned"}, "optional": true},
-       "subreason_desc": {"find": {"take": "subReasonDescription", "match": "refunded but not returned"}, "optional": true}
+                           "match": "\"orderItemId\": \"{order_item_id}\"", "deep": true, "single_ok": true}},
+       "elig_code": {"find": {"in": "eligibleSystemStoredIdList", "take": "eligibilityCode",
+                              "where": {"systemStoredEntityId": "{sse_id}"}}},
+       "title": {"find": {"in": "eligibleSystemStoredIdList", "take": "systemStoredEntityName",
+                          "where": {"systemStoredEntityId": "{sse_id}"}}},
+       "subreason": {"map": {"var": "elig_code", "why": "the harness has no filing rule for this eligibility code",
+                             "table": {"RETURN_DELIVERED_REFUND_ISSUED": "HOLD"}}},
+       "reason": {"find": {"in": "eligibilityMetadata.reasonCodes", "take": "reasonCode", "match": "{subreason}", "deep": true}},
+       "reason_desc": {"find": {"in": "eligibilityMetadata.reasonCodes", "take": "reasonDescription", "match": "{subreason}", "deep": true}},
+       "subreason_desc": {"find": {"in": "eligibilityMetadata.reasonCodes", "take": "subReasonDescription",
+                                   "where": {"subReasonCode": "{subreason}"}}}
      }},
     {"name": "submit", "method": "POST", "url": "{base}/safet-claims/disputemanagement/submit", "submit": true,
      "json": {"claimType": "SAFET", "entityType": "orderId", "entityId": "{order_id}",

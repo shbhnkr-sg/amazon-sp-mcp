@@ -8,7 +8,6 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import pytest
-
 from safet.config import Settings
 from safet.http_filer import HttpFiler, json_path, render
 from safet.session import (
@@ -254,7 +253,6 @@ def test_saved_cookies_load_into_chromium(tmp_path):
     """Playwright's own Chromium accepts every saved cookie, __Host- ones included."""
     pytest.importorskip("playwright")
     from playwright.sync_api import sync_playwright
-
     from safet.session import pw_cookies
 
     saved = [{"name": "__Host-ngs", "value": "a", "domain": "sellercentral.amazon.in", "path": "/",
@@ -315,13 +313,87 @@ def test_multi_line_order_is_left_to_a_person(s):
     assert r.result == "NEEDS_HUMAN" and H.submitted == []
 
 
+ELIG_408 = {
+    "subscription": True, "claimType": "SAFET", "marketplaceId": "44571", "program": "program-sellerFlex",
+    "requesterList": [{"requesterId": "15506321325"}], "inEligibleSystemStoredIdList": [],
+    "eligibleSystemStoredIdList": [{
+        "eligibilityCode": "RETURN_NOT_DELIVERED_TEST", "systemStoredEntityId": "67678332628242:",
+        "additionalData": {"orderItemId": "67678332628242", "asin": "B0DPB2W4YY", "quantity": "1"},
+        "systemStoredEntityName": "Indietoga Maxi Dress (P10001558_ Blue_6XL)", "originalQuantity": 1}],
+    "eligibilityMetadata": {"reasonCodes": [
+        {"reasonCode": "ADMGD", "reasonDescription": "I received damaged/ used item",
+         "subReasonCodes": [{"subReasonCode": "ADMGD-a", "subReasonDescription": "Product heavily damaged"}]},
+        {"reasonCode": "RNOTR", "reasonDescription": "I did not receive the return",
+         "subReasonCodes": [{"subReasonCode": "RNOTR-a", "subReasonDescription": "Item was refunded but not returned to me"},
+                            {"subReasonCode": "RNOTR-d", "subReasonDescription": "Dispute return delivery status"}]}]}}
+
+
+class FakeResp:
+    def __init__(self, body):
+        self.text, self._b, self.status_code, self.cookies = json.dumps(body), body, 200, {}
+
+    def json(self):
+        return self._b
+
+
+def _shipped(table):
+    from safet.http_filer import load_flow
+
+    flow = load_flow(Settings().flow_path)
+    flow["steps"][0]["save"]["subreason"]["map"]["table"] = table
+    return flow
+
+
+def test_shipped_flow_reads_amazons_eligibility_answer(s):
+    flow = _shipped({"RETURN_NOT_DELIVERED_TEST": "RNOTR-a"})
+    f = HttpFiler(s, "dry_run", flow, login=no_login)
+    ctx = {"order_item_id": "999", "sku_rx": "$^"}
+    f._save(flow["steps"][0], FakeResp(ELIG_408), ctx)
+    assert ctx["sse_id"] == "67678332628242:" and ctx["subreason"] == "RNOTR-a"
+    assert ctx["reason"] == "RNOTR" and ctx["reason_desc"] == "I did not receive the return"
+    assert ctx["subreason_desc"] == "Item was refunded but not returned to me"
+    assert ctx["title"].startswith("Indietoga")
+
+
+def test_eligibility_code_without_a_rule_stops(s):
+    from safet.http_filer import Stop
+
+    flow = _shipped({"RETURN_NOT_DELIVERED_TEST": "HOLD"})
+    f = HttpFiler(s, "dry_run", flow, login=no_login)
+    with pytest.raises(Stop) as e:
+        f._save(flow["steps"][0], FakeResp(ELIG_408), {"order_item_id": "1", "sku_rx": "$^"})
+    assert e.value.result == "NEEDS_HUMAN" and "RETURN_NOT_DELIVERED_TEST" in e.value.message
+
+
+def test_claim_already_exists_reads_the_claim_id():
+    from safet.http_filer import HttpFiler as F
+    from safet.http_filer import load_flow
+
+    step = load_flow(Settings().flow_path)["steps"][0]
+    body = {"inEligibleSystemStoredIdList": [{"inEligibilityCode": "CLAIM_ALREADY_EXISTS",
+                                              "claimId": "48271-31505-1599739", "claimStatus": "NOGRNT"}],
+            "eligibleSystemStoredIdList": []}
+    assert F._outcome(step, FakeResp(body), {"order_id": "407"})[0::2] == ("ALREADY_FILED", "48271-31505-1599739")
+
+
+def test_empty_description_values_block_submit(s):
+    flow = json.loads(json.dumps(FLOW))
+    flow["description"] = "refunded on {refund_date} for {order_id}"
+    flow["steps"][3]["json"]["description"] = "{description}"
+    row = claim()
+    row["anchor"] = None
+    row["lines_json"] = json.dumps([{"sku": "A", "order_item_id": "1"}])  # no refund date known
+    with HttpFiler(s, "live", flow, login=no_login) as f:
+        r = f.file(row, date(2026, 12, 7), on_before_submit=lambda: True)
+    assert r.result == "NEEDS_HUMAN" and "refund_date" in r.message and H.submitted == []
+
+
 def test_shipped_flow_matches_the_bundle_contract():
     from safet.http_filer import load_flow
 
     flow = load_flow(Settings().flow_path)
     urls = [st["url"] for st in flow["steps"]]
     assert urls == ["{base}/safet-claims/disputemanagement/eligibility",
-                    "{base}/safet-claims/disputemanagement/getmetadata",
                     "{base}/safet-claims/disputemanagement/submit"]
     sub = flow["steps"][-1]
     assert sub["submit"] and sub["json"]["clientName"] == "SAFET" and sub["json"]["entityType"] == "orderId"
