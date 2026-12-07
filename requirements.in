@@ -1,4 +1,4 @@
-fastmcp>=4.2.6
+fastmcp>=4.2.7
 python-amazon-sp-api>=2.1.46
 python-dotenv>=1.2.4
 tzdata>=2026.6
