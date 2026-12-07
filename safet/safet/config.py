@@ -32,7 +32,8 @@ def _bool(v: str | None, default: bool = False) -> bool:
 class Settings:
     data_dir: Path = field(default_factory=lambda: Path(os.environ.get("SAFET_DATA", "./safet-data")))
     # Amazon = Airbyte tables (schema amazon_selling_partner); Unicommerce = Fivetran tables
-    # (schema unicommerce). Today both are the dockerhost `fivetran` database.
+    # (schema unicommerce). Today both are the dockerhost `fivetran` database,
+    # which vm144 reaches over tailscale (100.112.109.66:5431).
     amazon_dsn: str = field(default_factory=lambda: os.environ.get(
         "AMAZON_DSN", os.environ.get("WAREHOUSE_DSN", "postgresql://metabase_ro@postgres:5432/fivetran")))
     uc_dsn: str = field(default_factory=lambda: os.environ.get(
@@ -50,6 +51,9 @@ class Settings:
     headless: bool = field(default_factory=lambda: _bool(os.environ.get("HEADLESS"), True))
     seller_central: str = field(default_factory=lambda: os.environ.get(
         "SELLER_CENTRAL_URL", "https://sellercentral.amazon.in"))
+    # every Seller Central request (sign-in browser and HTTP filing) goes through this proxy
+    # (dockerhost tinyproxy) for one steady egress IP; "direct" opts out explicitly
+    sc_proxy: str = field(default_factory=lambda: os.environ.get("SC_PROXY", ""))
     webhook_url: str = field(default_factory=lambda: os.environ.get("NOTIFY_WEBHOOK_URL", ""))
     approval_token: str = field(default_factory=lambda: os.environ.get("APPROVAL_TOKEN", ""))
     public_url: str = field(default_factory=lambda: os.environ.get("SAFET_PUBLIC_URL", "http://localhost:3110"))
@@ -65,10 +69,10 @@ class Settings:
         return self.data_dir / "audit"
 
     @property
-    def profile_dir(self) -> Path:
-        return self.data_dir / "browser-profile"
+    def session_path(self) -> Path:
+        return self.data_dir / "seller-central-session.json"
 
     @property
     def flow_path(self) -> Path:
         p = os.environ.get("SAFET_FLOW")
-        return Path(p) if p else Path(__file__).with_name("flow.json")
+        return Path(p) if p else Path(__file__).with_name("http_flow.json")

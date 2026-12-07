@@ -1,0 +1,30 @@
+{
+  "_uncalibrated": true,
+  "_note": "SAFE-T 'refunded but not returned' filing over HTTP, Seller Central India. The manual path (2026-12-07): Easy Ship / Self Ship / Seller Flex -> 'I did not receive the return' -> 'Item was refunded but not returned to me' -> quantity -> submit, no attachments. The endpoints below are PLACEHOLDERS until they are captured from a signed-in session; live filing refuses to run while _uncalibrated is true.",
+  "signin_url_pattern": "/ap/(signin|mfa|cvf|challenge)",
+  "headers": {"accept": "application/json, text/plain, */*"},
+  "description": "Buyer was refunded by Amazon on {refund_date} (order {order_id}, SKU {skus}). The return never reached our warehouse: no return receipt in our WMS as of {today}, {days} days after the refund.",
+  "steps": [
+    {"name": "page", "method": "GET", "url": "{base}/safet-claims/listing",
+     "headers": {"accept": "text/html"}, "expect_status": [200],
+     "save": {"csrf": {"regex": "anti-csrftoken-a2z[\"']?\\s*(?:content|value)=[\"']([^\"']+)", "optional": true}}},
+    {"name": "existing", "method": "GET", "url": "{base}/safet-claims/api/claims",
+     "params": {"searchTerm": "{order_id}"}, "headers": {"anti-csrftoken-a2z": "{csrf}"}, "expect_status": [200],
+     "outcomes": [{"pattern": "{order_id}", "result": "ALREADY_FILED"}]},
+    {"name": "eligibility", "method": "GET", "url": "{base}/safet-claims/api/eligibility",
+     "params": {"orderId": "{order_id}"}, "headers": {"anti-csrftoken-a2z": "{csrf}"}, "expect_status": [200],
+     "outcomes": [
+       {"pattern": "already (been )?(filed|submitted)|claim (already )?exists|existing claim", "result": "ALREADY_FILED"},
+       {"pattern": "not eligible|ineligible|cannot file|outside the (claim )?window", "result": "INELIGIBLE"}
+     ]},
+    {"name": "submit", "method": "POST", "url": "{base}/safet-claims/api/claims", "submit": true,
+     "headers": {"anti-csrftoken-a2z": "{csrf}", "content-type": "application/json"},
+     "json": {"orderId": "{order_id}", "fulfillmentChannel": "SELLER_FLEX_EASY_SHIP_SELF_SHIP",
+              "claimReason": "REFUNDED_NOT_RETURNED", "items": "{items}", "description": "{description}"},
+     "outcomes": [
+       {"pattern": "\"claimId\"\\s*:\\s*\"?([A-Za-z0-9-]+)", "result": "FILED", "capture": 1},
+       {"pattern": "already (been )?(filed|submitted)|claim (already )?exists", "result": "ALREADY_FILED"},
+       {"pattern": "not eligible|ineligible", "result": "INELIGIBLE"}
+     ]}
+  ]
+}

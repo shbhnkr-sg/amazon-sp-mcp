@@ -86,12 +86,12 @@ def make_app(s: Settings) -> Starlette:
         ev = "".join(f"<tr><td>{e['ts']}</td><td>{e['actor']}</td><td>{e['kind']}</td>"
                      f"<td>{e['from_state'] or ''} → {e['to_state'] or ''}</td>"
                      f"<td><small>{html.escape(e['detail'] or '')[:400]}</small></td></tr>" for e in st.events(oid))
-        shots = sorted((s.audit_dir / oid).glob("*/*.png")) if (s.audit_dir / oid).exists() else []
+        shots = sorted((s.audit_dir / oid).glob("*/*.json")) if (s.audit_dir / oid).exists() else []
         imgs = "".join(f"<li><a href='/audit/{oid}/{p.parent.name}/{p.name}'>{p.parent.name}/{p.name}</a></li>"
                        for p in shots)
         lines = html.escape(json.dumps(json.loads(r["lines_json"] or "[]"), indent=1))
         body = (f"<p><a href='/'>← back</a></p><h2>{oid}: {r['state']}</h2><pre>{lines}</pre>"
-                f"<h3>Audit trail</h3><table>{ev}</table><h3>Screenshots</h3><ul>{imgs}</ul>")
+                f"<h3>Audit trail</h3><table>{ev}</table><h3>Requests and answers</h3><ul>{imgs}</ul>")
         return page(body, req)
 
     async def audit_file(req: Request):

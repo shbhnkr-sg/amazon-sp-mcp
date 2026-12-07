@@ -7,8 +7,10 @@
   safet show ORDER            one claim with its audit trail
   safet approve ORDER... | --all-clean      safet reject ORDER [--reason ...]
   safet mark-filed ORDER [--claim-id X] [--on YYYY-MM-DD]   a claim filed by hand
-  safet calibrate ORDER       walk the Seller Central form for ORDER, stop before submit
-  safet login                 open a visible browser, sign in, save the session
+  safet calibrate ORDER       dry run for ORDER: read-only calls sent, submit request written, not sent
+  safet login                 headless sign-in on vm144 (SC_* from safet.env, via SC_PROXY); saves cookies
+  safet import-cookies FILE   use cookies exported from a browser someone signed in with
+  safet session               where the cookies came from and when (no values)
   safet parity CLAIMS_DUE.csv compare open claims with fin-engine claims_due output
 """
 
@@ -37,9 +39,9 @@ def _det(s: Settings):
 
 
 def _filer(s: Settings, mode: str | None = None):
-    from .filer import Filer
+    from .http_filer import HttpFiler
 
-    return lambda: Filer(s, mode)
+    return lambda: HttpFiler(s, mode)
 
 
 SEED = Path(__file__).with_name("filed_outside.csv")
@@ -174,19 +176,34 @@ def main(argv=None) -> int:
         st.record_external_filing(a.args[0], a.actor, a.claim_id, a.on or today.isoformat(), a.reason)
         print(a.args[0], "marked FILED")
     elif a.cmd == "calibrate":
-        from .filer import Filer
+        from .http_filer import HttpFiler
 
         row = st.get(a.args[0])
         if row is None:
             print("unknown order: run `safet detect` first")
             return 2
-        with Filer(s, "dry_run") as f:
+        with HttpFiler(s, "dry_run") as f:
             res = f.file(row, today)
         print(json.dumps(res.__dict__, indent=1, default=str))
     elif a.cmd == "login":
-        from .filer import interactive_login
+        from .session import LoginFailed, browser_login
 
-        print("signed in, session saved" if interactive_login(s) else "timed out")
+        try:
+            print(f"signed in through {s.sc_proxy or '?'}, {browser_login(s)} cookies saved to {s.session_path}")
+        except LoginFailed as e:
+            print(f"{e.result}: {e.message}")
+            return 1
+    elif a.cmd == "import-cookies":
+        from .session import import_cookies
+
+        print(f"{import_cookies(s, Path(a.args[0]))} amazon.in cookies saved to {s.session_path}")
+    elif a.cmd == "session":
+        from .session import load_session
+
+        d = load_session(s)
+        print(json.dumps({"path": str(s.session_path), "saved_at": d.get("saved_at"), "source": d.get("source"),
+                          "cookies": len(d["cookies"]), "names": sorted({c["name"] for c in d["cookies"]}),
+                          "proxy": s.sc_proxy}, indent=1))
     elif a.cmd == "parity":
         theirs = {}
         with open(a.args[0]) as f:

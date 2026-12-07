@@ -152,7 +152,7 @@ class FakeFiler:
         return False
 
     def file(self, row, today, on_before_submit=None):
-        from safet.filer import FileResult
+        from safet.http_filer import FileResult
 
         self.calls.append(row["order_id"])
         r = self.results.get(row["order_id"], "DRY_RUN_OK")

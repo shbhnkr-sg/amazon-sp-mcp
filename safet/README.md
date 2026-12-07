@@ -2,16 +2,18 @@
 
 This harness files SAFE-T "refunded, return not received" claims for Seller Flex, Easy Ship and self-ship orders. Each claim goes in on day 70 after the refund debit (the window is days 50 to 75). It runs next to the read-only MCP server in this repo but as its own container, because filing is a write. The reasoning, including an adversarial review, is in [DESIGN.md](DESIGN.md).
 
-## Why a browser step
+## How filing works
 
-SP-API has **no operation for filing a SAFE-T claim**. A claim can only be filed in Seller Central, under Orders > Manage SAFE-T claims. Everything except the final submit uses data:
+SP-API has **no operation for filing a SAFE-T claim**. A claim can only be filed in Seller Central, under Orders > Manage SAFE-T claims. The harness files it with the same HTTP calls that page makes, sent with plain `httpx` and the Seller Central cookies. A browser is started only to sign in. Everything before the submit uses data:
 
 | Step | Source |
 |---|---|
 | Refund debit time and amount, reimbursements, SAFE-T payouts (`SERRACReimbursement`) | Airbyte `amazon_selling_partner.finance_transactions` (Finances API 2024-06-19) |
 | Flex / Easy Ship / self-ship, return or RTO received, reverse pickup open | Fivetran `unicommerce.*` (source of truth for our warehouse) |
 | Live recheck before queueing and before filing; payout after filing | SP-API `getFinancialEventsByOrderId` (LWA credentials from `../.env`) |
-| Filing | Playwright on Seller Central, steps in `safet/flow.json` |
+| Sign-in | Headless Chromium on vm144, only to sign in and save cookies (`safet login`) |
+| Filing | Plain HTTP calls to Seller Central with those cookies, steps in `safet/http_flow.json` |
+| Egress | Every Seller Central request, sign-in included, goes through the tinyproxy on dockerhost (`SC_PROXY`) |
 
 The empty Airbyte report streams (returns, reimbursements, fulfilled shipments) are not used.
 
@@ -27,29 +29,40 @@ WATCHING ──day 70──▶ DUE ──SP-API recheck──▶ PENDING_APPROVA
 - Gates, applied per line: at least 50% refunded; no Unicommerce putaway, stock grade or RTO receipt; no reimbursement or SAFE-T payout on the order. Courier scans don't count once the return has been still for 6 days, because UC marks a real arrival within 5–6 days. Recent return activity, a partial receipt, an item cancelled after packing or an unmatched Easy Ship line makes the claim CHECK_FIRST. Every claim, CHECK_FIRST or not, needs a person's approval before the filer submits it.
 - Day 0 is the earlier of the IST and UTC dates of the first refund debit. The claim is filed on day 70, retried through day 73, and marked LAPSED after that.
 - Guards stop all filing for the run when the source data is more than 36 h old, outside 09:00–19:00 IST, when the 90-day claims to SAFE-T refunds ratio is above 6% (Amazon flags above 8%), or when `FILER_MODE=off`.
-- Every transition is a row in `events`, with actor (detect, spapi, policy, filer, web:IP or cli) and reason. Every filing attempt keeps a screenshot and the HTML of each step under `safet-data/audit/<order>/<time>-<mode>/`.
-- Before filing, the filer searches the Manage SAFE-T claims list for the order and stops if a claim already exists. If a run crashes after the submit click, the claim goes to NEEDS_HUMAN and is never re-submitted on its own.
+- Every transition is a row in `events`, with actor (detect, spapi, policy, filer, web:IP or cli) and reason. Every filing attempt keeps each request and response (cookies and anti-CSRF tokens masked) under `safet-data/audit/<order>/<time>-<mode>/`.
+- Before filing, the filer searches the Manage SAFE-T claims list for the order and stops if a claim already exists. FILING is committed before the submit request is sent. If a run crashes, times out or gets an unclear answer after that, the claim goes to NEEDS_HUMAN and is never re-submitted on its own.
 
-## Deploy (dockerhost)
+## Deploy (vm144)
+
+The harness runs on vm144. It reads the warehouse on dockerhost over tailscale (`100.112.109.66:5431`, the same route Airbyte on vm144 uses) and sends every Seller Central request through the tinyproxy on dockerhost, so Amazon always sees the same egress IP.
 
 ```bash
-cd amazon-sp-mcp/safet
-cp safet.env.example safet.env        # fill in the DSN password and APPROVAL_TOKEN
+ssh vm144
+git clone https://github.com/shbhnkr-sg/amazon-sp-mcp && cd amazon-sp-mcp   # ../.env holds the LWA_* keys
+cd safet
+cp safet.env.example safet.env        # DSN password, APPROVAL_TOKEN, SC_PROXY, SC_* sign-in
+chmod 600 safet.env
 mkdir -p safet-data && sudo chown 1000 safet-data
 docker compose up -d --build
+docker compose exec safet safet login   # headless sign-in through the proxy, saves cookies
 docker compose exec safet safet cycle   # first run by hand
 ```
 
-The approval page is at `http://dockerhost:3110/?t=<APPROVAL_TOKEN>`. It lists each claim with its gate, its last filing day, its audit trail and screenshots, and Approve / Don't file buttons.
+The approval page is at `http://vm144:3110/?t=<APPROVAL_TOKEN>`. It lists each claim with its gate, its last filing day and its audit trail (the requests sent and the answers), with Approve / Don't file buttons.
 
-### Seller Central session (one time, then whenever the digest says so)
+### Seller Central session
 
-On the Mac: `cd safet && uv sync && uv run playwright install chromium && SAFET_DATA=./safet-data uv run safet login`. Sign in in the window that opens. Then copy `safet-data/seller-central-state.json` to `safet/safet-data/` on dockerhost. For unattended re-login, set `SC_EMAIL`, `SC_PASSWORD` and `SC_TOTP_SECRET` in `safet.env` (the TOTP secret is the authenticator-app key). The filer never solves a captcha.
+`safet login` starts headless Chromium inside the container, goes through `SC_PROXY`, signs in with `SC_EMAIL` / `SC_PASSWORD` and a code from `SC_TOTP_SECRET`, and saves the cookies to `safet-data/seller-central-session.json` (mode 600). The filer reuses them for plain HTTP calls. When Amazon sends the sign-in page mid-run, the filer signs in again once (only before a submit) and carries on. If that fails, the digest asks for `safet login`. The harness never solves a captcha: a captcha stops the run as NEEDS_HUMAN.
+
+Without the SC_* values, sign in in any browser and export the amazon.in cookies (Cookie-Editor JSON or cookies.txt), then run `safet import-cookies <file>`. `safet session` shows when and how the cookies were saved, without printing them.
+
+`SC_PROXY` is required. With no value, filing and sign-in refuse to start. `SC_PROXY=direct` turns the proxy off, which is meant for tests only.
 
 ### Rollout
 
-1. `FILER_MODE=dry_run` (default). Approve a few claims. The filer walks the real form, stops before Submit and saves screenshots. Check them with `safet calibrate <order>` and adjust `flow.json` if a locator misses.
-2. `FILER_MODE=live`. Approval stays manual, and a claim waiting on its last day is marked URGENT in the digest.
+1. `FILER_MODE=dry_run` (default). Approve a few claims. The filer sends the read-only calls (claim search, eligibility) and writes the submit request it would send to the audit folder without sending it. Check them with `safet calibrate <order>`.
+2. `http_flow.json` ships with `"_uncalibrated": true` until its endpoints are captured from a signed-in session. While that flag is on, live filing refuses to run.
+3. `FILER_MODE=live`. Approval stays manual, and a claim waiting on its last day is marked URGENT in the digest.
 
 ## Commands
 
@@ -58,15 +71,16 @@ safet cycle | worker | detect | queue | file | outcomes | digest
 safet status [--all]            safet show ORDER
 safet approve ORDER... | --all-clean      safet reject ORDER --reason ...
 safet mark-filed ORDER --claim-id X --on YYYY-MM-DD --reason "filed by hand"   # never refile it
-safet calibrate ORDER           # dry-run walk of the live form for one order
+safet calibrate ORDER           # dry run for one order: read-only calls, submit written not sent
+safet login | import-cookies FILE | session    # Seller Central cookies
 safet parity claims_due_YYYY-MM-DD.csv   # compare with fin-engine claims_due.py
 ```
 
 ## Tests
 
 ```bash
-uv sync && uv run playwright install chromium
+uv sync
 SAFET_TEST_PG=postgresql://postgres@localhost:5432/postgres uv run pytest -q
 ```
 
-The SQL tests build a throwaway database shaped like the Airbyte and Fivetran tables. The filer tests drive a fake SAFE-T page and check that it never submits in dry-run, reads the claim ID in live mode, refuses when the claim state moved, skips orders already in the list, handles ineligible orders and stops at a sign-in page.
+The SQL tests build a throwaway database shaped like the Airbyte and Fivetran tables. The filer tests run the HTTP flow against a fake SAFE-T API and check that it never sends the submit in dry-run, reads the claim ID in live mode, refuses when the claim state moved, skips orders already filed, handles ineligible orders, never retries an unclear submit, signs in again once on an expired session, refuses to run without a proxy or with an uncalibrated flow, and masks cookies and tokens in the audit.

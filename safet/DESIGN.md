@@ -57,7 +57,7 @@ browser step for filing.
 
 - Data: Fivetran Postgres (SP-API + Unicommerce) for detection, live SP-API Finances call per
   order before queueing and before filing. No Seller Central scraping for data.
-- Filing: Playwright, `flow.json`, dry-run by default, persistent profile, stop on anything odd.
+- Filing: plain HTTP calls with Seller Central cookies, steps in `http_flow.json`, dry-run by default, stop on anything odd. A browser only signs in (see the 2026-12-07 rulings below).
 - Approval: `APPROVAL_MODE=manual` at launch, `auto` with a value cap once the first dry runs
   look right. Web page + CLI. Every transition is an event row with actor and reason.
 - Scope: SAFE-T return-not-received for FLEX / EASYSHIP / MFN. FBA claims stay in the recon.
@@ -69,3 +69,10 @@ browser step for filing.
 - **Flex vs FBA per line.** The channel comes from the UC items matched to that line, not the order. An AFN line with no live UC item is FBA (Unicommerce never sees FBA units), and a UC item cancelled before packing is ignored (UC cancels the Flex item when Amazon moves the unit to FBA). An unmatched Easy Ship line goes to a person.
 - **Partial SAFE-T payout ends the claim.** Amazon allows one SAFE-T claim per order, so a payout on the order means a claim was already decided. 3 of 4 such orders in the first run were paid under 20% of the refund. Contesting the amount is an appeal (5 business days from the decision), which stays manual.
 - **Join check.** The first run agreed with fin-engine `putaway_check.py` on all 25 put-away orders in the lookback (same join: return code = item `reverse_pickup_code`, or `shipping_package_code` for Courier Returned).
+
+## Filing over HTTP, on vm144 (Rid, 2026-12-07)
+
+- **HTTP, not a driven form.** Filing is the SAFE-T page's own HTTP calls (claim search, eligibility, submit) sent with `httpx` and the Seller Central cookies. A browser is used only to sign in and save cookies (`safet login`, headless Chromium). This replaces the Playwright form walk and `flow.json`. Recalibrating is still a data edit (`http_flow.json`), and the endpoints are captured from a signed-in session. Until then the flow carries `_uncalibrated: true` and live filing refuses to run.
+- **Same guarantees.** dry_run sends only the read-only calls and writes the submit request to the audit unsent. FILING is committed before the submit request. After the submit request is sent, nothing is retried: a timeout, a 5xx, a sign-in redirect or an answer without a known confirmation is NEEDS_HUMAN. An expired session before the submit gets one headless re-login. Requests and responses are audited with cookies and CSRF tokens masked.
+- **Runs on vm144.** The container runs on vm144, not dockerhost. It reaches the warehouse over tailscale (`100.112.109.66:5431`, as Airbyte does), so the external `cloudflared` docker network is gone from the compose file.
+- **One egress IP.** Every Seller Central request, sign-in included, goes through the tinyproxy on dockerhost (`SC_PROXY`). With no `SC_PROXY` the filer and sign-in refuse to start, so a missing setting can never send traffic from vm144's own IP. SP-API calls do not use the proxy, because they are signed API calls.
