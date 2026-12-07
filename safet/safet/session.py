@@ -163,6 +163,22 @@ def _check_captcha(page) -> None:
         pass
 
 
+def _debug(s: Settings, page) -> str:
+    """Screenshot + HTML of the page Amazon stopped on (no cookies), and a one-line summary."""
+    from urllib.parse import urlparse
+
+    out = s.data_dir / "login-debug" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=str(out / "page.png"), full_page=True)
+        (out / "page.html").write_text(page.content())
+        u = urlparse(page.url)
+        heading = " / ".join(x.strip() for x in page.locator("h1, h2, h4").all_inner_texts()[:3])
+        return f"{u.netloc}{u.path} [{page.title()}] {heading[:160]} (saved {out})"
+    except Exception as e:  # noqa: BLE001
+        return f"(no page details: {type(e).__name__})"
+
+
 def browser_login(s: Settings, timeout_s: int = 120) -> int:  # pragma: no cover - needs Amazon
     """Sign in through the proxy with the stored credentials and save the cookies.
     Raises LoginFailed(NEEDS_LOGIN | NEEDS_HUMAN). Never solves a captcha."""
@@ -221,7 +237,8 @@ def browser_login(s: Settings, timeout_s: int = 120) -> int:  # pragma: no cover
                         break
                 page.wait_for_timeout(1000)
             else:
-                raise LoginFailed("NEEDS_LOGIN", "sign-in did not complete (Amazon asked for more)")
+                raise LoginFailed("NEEDS_LOGIN", "sign-in did not complete (Amazon asked for more): "
+                                  + _debug(s, page))
             page.wait_for_timeout(2000)
             cookies = ctx.cookies()
             ua = page.evaluate("navigator.userAgent")
