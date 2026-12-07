@@ -54,9 +54,9 @@ email-validator==2.4.0
     # via pydantic
 exceptiongroup==1.3.2
     # via fastmcp-slim
-fastmcp==4.2.6
+fastmcp==4.2.7
     # via -r requirements.in
-fastmcp-slim==4.2.6
+fastmcp-slim==4.2.7
     # via fastmcp
 griffelib==2.4.1
     # via fastmcp-slim
