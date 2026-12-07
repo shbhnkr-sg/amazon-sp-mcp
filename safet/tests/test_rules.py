@@ -69,9 +69,19 @@ def test_check_first_cases():
     # no putaway = never reached us (Rid's rule): an open pickup or a courier "delivered" still files
     opened = row(uc_items=[{**row()["uc_items"][0], "return_open": True}])
     v = rules.gate_line(opened, 1)
-    assert v.gate == "CLAIM" and "reverse pickup open" in v.reason
-    courier = row(uc_items=[{**row()["uc_items"][0], "courier_delivered": True}])
-    assert rules.gate_line(courier, 1).gate == "CLAIM"
+    assert v.gate == "CLAIM"
+    # courier scans and RTO/pickup states don't block once the return has been still for 6 days
+    for sig in ({"courier_delivered": True}, {"rto_exists": True, "rto_tracking": "RTO_DELIVERED_TO_SELLER"},
+                {"cir_tracking": "CIR_IN_TRANSIT"}, {"return_status": "COURIER_ALLOCATED"}):
+        v = rules.gate_line(row(uc_items=[{**row()["uc_items"][0], **sig}]), 1)
+        assert v.gate == "CLAIM" and "(" in v.reason, sig  # kept as a note for the reviewer
+    # ...but recent return activity or a UC sign of receipt does
+    for sig in ({"courier_delivered": True, "return_activity_recent": True},
+                {"status": "CANCELLED", "packed": True}, {"status": "RETURN_EXPECTED"}):
+        assert rules.gate_line(row(uc_items=[{**row()["uc_items"][0], **sig}]), 1).gate == "CHECK_FIRST", sig
+    early = row(uc_items=[{**row()["uc_items"][0], "return_open": True, "return_status": "CREATED",
+                           "cir_tracking": "CUSTOMER_RETURN-CREATED"}])
+    assert rules.gate_line(early, 1).gate == "CLAIM"  # pickup never happened
     two = row(uc_items=[row()["uc_items"][0], {**row()["uc_items"][0], "return_received": True}])
     v = rules.gate_line(two, 1)
     assert v.gate == "CHECK_FIRST" and "1 of 2" in v.reason
@@ -81,7 +91,7 @@ def test_check_first_cases():
     # Easy Ship two-line order whose UC skus match neither line
     es = {**row()["uc_items"][0], "channel": "AMAZON_EASYSHIP"}
     nomatch = row(fulfillment_network="MFN", uc_items=[{**es, "sku": "OTHER-1"}, {**es, "sku": "OTHER-2"}])
-    assert rules.gate_line(nomatch, 2).gate == "CLAIM"  # nothing on the order was put away
+    assert rules.gate_line(nomatch, 2).gate == "CHECK_FIRST"  # can't tell which unit: a person matches it
     nomatch["uc_items"][1]["return_received"] = True
     assert rules.gate_line(nomatch, 2).gate == "CHECK_FIRST"  # something came back: match by hand
 

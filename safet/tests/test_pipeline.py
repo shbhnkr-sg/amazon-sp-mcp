@@ -102,14 +102,14 @@ def test_detect_and_queue(s):
     assert q["pending"] == 3 and st.get("401-A")["state"] == "PENDING_APPROVAL"
 
 
-def test_auto_approval_policy_and_spapi_verify(s):
-    s.approval_mode, s.verify_with_spapi = "auto", True
+def test_every_claim_waits_for_a_person_and_spapi_verify(s):
+    s.verify_with_spapi = True
     st = Store(s.db_path)
     cycle.detect(st, detect.load(s, NOW), TODAY)
     paid = {"409-I": Verify(ok=True, safet_claims=[{"claim_id": "X", "amount": 700}])}
     cycle.queue(st, s, TODAY, verifier=lambda o: paid.get(o, Verify(ok=True)))
-    assert st.get("401-A")["state"] == "APPROVED" and st.get("401-A")["approved_by"] == "policy"
-    assert st.get("406-F")["state"] == "PENDING_APPROVAL"  # CHECK_FIRST always waits
+    assert st.get("401-A")["state"] == "PENDING_APPROVAL"  # never approved by the harness itself
+    assert st.get("406-F")["state"] == "PENDING_APPROVAL"
     assert st.get("409-I")["state"] == "DROPPED"  # SP-API knew before the warehouse
 
 
@@ -270,14 +270,21 @@ def test_putaway_and_courier_signals(s, wh):
         # K: return status never moved but UC put the item into inventory -> no claim
         w.sale("411-K", "11", "P10001558-6XL", "AFN"); w.refund("411-K", "11", "P10001558-6XL", "AFN", at_day(70))
         w.uc("411-K", "AMAZON_FLEX_API", [{"sku": "10001558-6XL", "cir_inventory": "BAD_INVENTORY"}])
-        # L: courier says RTO delivered to us, nothing put away -> never reached us, claim
+        # L: courier says RTO delivered to us long ago, nothing put away -> never reached us, claim
         w.sale("412-L", "12", "P10001558-6XL", "AFN"); w.refund("412-L", "12", "P10001558-6XL", "AFN", at_day(70))
         w.uc("412-L", "AMAZON_FLEX_API", [{"sku": "10001558-6XL", "rto_courier": True}])
     st = Store(s.db_path)
     cycle.detect(st, detect.load(s, NOW), TODAY)
     assert st.get("411-K") is None
     l = st.get("412-L")
-    assert l["gate"] == "CLAIM" and "courier says delivered" in l["gate_reason"]
+    assert l["gate"] == "CLAIM" and "courier scan says delivered" in l["gate_reason"]
+    # the same RTO scan 3 days ago: wait for the warehouse to put it away
+    with psycopg.connect(wh, autocommit=True) as c:
+        c.execute("update unicommerce.rto_sale_order_item set _fivetran_synced = %s where sale_order_code = 'SO412-L'",
+                  (NOW - timedelta(days=3),))
+    st2 = Store(s.data_dir / "second.sqlite3")
+    cycle.detect(st2, detect.load(s, NOW), TODAY)
+    assert st2.get("412-L")["gate"] == "CHECK_FIRST"
 
 
 def test_mixed_order_fba_line_is_not_a_safet_claim(s, wh):

@@ -39,10 +39,8 @@ class Settings:
         "UC_DSN", os.environ.get("WAREHOUSE_DSN", "postgresql://metabase_ro@postgres:5432/fivetran")))
     lookback_days: int = field(default_factory=lambda: int(os.environ.get("LOOKBACK_DAYS", "120")))
     max_source_age_h: float = field(default_factory=lambda: float(os.environ.get("MAX_SOURCE_AGE_H", "36")))
-    # approval: manual = every claim waits for a person; auto = clean claims under the cap file on
-    # their own, the rest wait.
-    approval_mode: str = field(default_factory=lambda: os.environ.get("APPROVAL_MODE", "manual"))
-    auto_approve_max_inr: float = field(default_factory=lambda: float(os.environ.get("AUTO_APPROVE_MAX_INR", "3000")))
+    # approval is always manual (Rid, 2026-12-07): every claim waits for a person before submit
+    approval_mode: str = "manual"
     # filer: off | dry_run (walks the form, never submits) | live
     filer_mode: str = field(default_factory=lambda: os.environ.get("FILER_MODE", "dry_run"))
     max_files_per_run: int = field(default_factory=lambda: int(os.environ.get("MAX_FILES_PER_RUN", "10")))

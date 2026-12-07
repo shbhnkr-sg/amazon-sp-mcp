@@ -82,22 +82,23 @@ class Wh:
                        (code, order_id, channel, 0, self.now - timedelta(hours=2)))
         for i, it in enumerate(items):
             ic = f"{code}-{i}"
+            moved = self.now - timedelta(days=it.get("moved_days_ago", 30))  # when the return last changed
             rp = f"RP{ic}" if it.get("return_open") or it.get("return_received") else None
             self.c.execute("insert into unicommerce.sale_order_item values (%s,%s,%s,%s,%s,%s,%s,%s,false,%s)",
                            (ic, code, it.get("item_code", ""), it.get("status", "DELIVERED"), None, it["sku"], rp,
                             f"SP{ic}", self.now - timedelta(hours=2)))
             if it.get("return_received"):
                 self.c.execute("insert into unicommerce.sale_order_return values (%s,%s,'COMPLETE','PA1','Customer Returned',false,%s)",
-                               (rp, code, self.now - timedelta(hours=2)))
+                               (rp, code, moved))
             if it.get("rto_received") or it.get("rto_courier"):
                 self.c.execute("insert into unicommerce.rto_sale_order_item values (%s,%s,%s,%s,false,%s)",
                                (code, ic, "GOOD_INVENTORY" if it.get("rto_received") else None,
-                                "RTO_DELIVERED_TO_SELLER", self.now - timedelta(hours=2)))
+                                "RTO_DELIVERED_TO_SELLER", moved))
             if it.get("cir_inventory") or it.get("cir_courier"):
                 self.c.execute("insert into unicommerce.cir_sale_order_item values (%s,%s,%s,%s,null,false,%s)",
                                (code, ic, it.get("cir_inventory"),
                                 "CIR_DELIVERED_TO_SELLER" if it.get("cir_courier") else "CUSTOMER_RETURN-CREATED",
-                                self.now - timedelta(hours=2)))
+                                moved))
         # freshness rows exist for every table
         self.c.execute("insert into unicommerce.sale_order_return values ('x','x','x',null,'x',true,%s)",
                        (self.now - timedelta(hours=2),))

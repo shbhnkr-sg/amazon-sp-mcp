@@ -19,12 +19,12 @@ The empty Airbyte report streams (returns, reimbursements, fulfilled shipments) 
 
 ```
 WATCHING ──day 70──▶ DUE ──SP-API recheck──▶ PENDING_APPROVAL ──person──▶ APPROVED ──▶ FILING ──▶ FILED ──payout──▶ PAID
-                       │                         (auto mode: clean claims ≤ cap skip this)              │
+                       │                                                                                   │
                        └─ return / reimbursement arrives ─▶ DROPPED        INELIGIBLE · NEEDS_HUMAN · LAPSED (after day 73)
 ```
 
 - One claim per order, because Amazon allows one SAFE-T claim per order ID.
-- Gates, applied per line: at least 50% refunded; no Unicommerce return or RTO receipt; no reimbursement or SAFE-T payout on the order. An open reverse pickup, a partial receipt or no Unicommerce match makes the claim CHECK_FIRST, which always needs a person.
+- Gates, applied per line: at least 50% refunded; no Unicommerce putaway, stock grade or RTO receipt; no reimbursement or SAFE-T payout on the order. Courier scans don't count once the return has been still for 6 days, because UC marks a real arrival within 5–6 days. Recent return activity, a partial receipt, an item cancelled after packing or an unmatched Easy Ship line makes the claim CHECK_FIRST. Every claim, CHECK_FIRST or not, needs a person's approval before the filer submits it.
 - Day 0 is the earlier of the IST and UTC dates of the first refund debit. The claim is filed on day 70, retried through day 73, and marked LAPSED after that.
 - Guards stop all filing for the run when the source data is more than 36 h old, outside 09:00–19:00 IST, when the 90-day claims to SAFE-T refunds ratio is above 6% (Amazon flags above 8%), or when `FILER_MODE=off`.
 - Every transition is a row in `events`, with actor (detect, spapi, policy, filer, web:IP or cli) and reason. Every filing attempt keeps a screenshot and the HTML of each step under `safet-data/audit/<order>/<time>-<mode>/`.
@@ -48,9 +48,8 @@ On the Mac: `cd safet && uv sync && uv run playwright install chromium && SAFET_
 
 ### Rollout
 
-1. `FILER_MODE=dry_run`, `APPROVAL_MODE=manual` (default). Approve a few claims. The filer walks the real form, stops before Submit and saves screenshots. Check them with `safet calibrate <order>` and adjust `flow.json` if a locator misses.
-2. `FILER_MODE=live`, still manual.
-3. `APPROVAL_MODE=auto` with `AUTO_APPROVE_MAX_INR`. Only CHECK_FIRST and high-value claims wait for a click. A claim waiting on its last day is marked URGENT in the digest.
+1. `FILER_MODE=dry_run` (default). Approve a few claims. The filer walks the real form, stops before Submit and saves screenshots. Check them with `safet calibrate <order>` and adjust `flow.json` if a locator misses.
+2. `FILER_MODE=live`. Approval stays manual, and a claim waiting on its last day is marked URGENT in the digest.
 
 ## Commands
 

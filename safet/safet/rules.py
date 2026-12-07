@@ -180,22 +180,54 @@ def gate_line(row: dict, lines_in_order: int) -> LineVerdict:
     if ch == "MFN" and value > SELF_SHIP_MAX_INR:
         return v(SKIP, f"self-ship above Rs {SELF_SHIP_MAX_INR}", how)
     if not items:  # only MFN lines get here: an unmatched AFN line is FBA and skipped above
-        # can't tell which UC item is this line. If nothing on the whole order came back, the
-        # putaway rule still says it never reached us; if something did, a person must match it.
-        back = [i for i in uc_items if i.get("return_received") or i.get("rto_received")]
-        if uc_items and not back:
-            return v(CLAIM, "refunded, nothing on the order put away (UC item not matched by SKU)", "order-none-back")
-        return v(CHECK_FIRST, "UC item not matched and part of the order was put away", how)
+        return v(CHECK_FIRST, "warehouse check: Unicommerce item not matched to this line", how)
     if got:
-        return v(CHECK_FIRST, f"{got} of {len(items)} units received in Unicommerce", how)
-    # Rid, 2026-12-07: no putaway in Unicommerce (and no SAFE-T claim yet) means it never reached
-    # us, whatever the courier or an open reverse pickup says. Those notes stay on the claim.
-    notes = []
-    if any(i.get("courier_delivered") for i in items):
-        notes.append("courier says delivered, no putaway")
-    if any(i.get("return_open") for i in items):
-        notes.append("reverse pickup open, no putaway")
-    return v(CLAIM, "refunded, no putaway or reimbursement" + (f" ({'; '.join(notes)})" if notes else ""), how)
+        return v(CHECK_FIRST, f"warehouse check: {got} of {len(items)} units put away", how)
+    # Rid, 2026-12-07: Amazon treats a wrong SAFE-T claim seriously. A return that reaches us is
+    # marked in UC (putaway / stock grade / RTO receipt) within 5-6 days, so a courier "delivered"
+    # scan or an open pickup does not matter once the return has been still for 6 days. What does
+    # block: return activity in the last 6 days, or a UC sign of receipt short of a putaway.
+    conflicts = sorted({c for i in items for c in conflicting_signals(i)})
+    if conflicts:
+        return v(CHECK_FIRST, "check: " + "; ".join(conflicts), how)
+    notes = sorted({n for i in items for n in courier_notes(i)})
+    return v(CLAIM, "refunded; no putaway, stock grade, RTO receipt or reimbursement"
+             + (f" ({'; '.join(notes)})" if notes else ""), how)
+
+
+SAFE_ITEM_STATUS = {"DELIVERED", "DISPATCHED", "SHIPPED", "COMPLETE"}
+
+
+def _early(status: str | None) -> bool:
+    """A return-shipment status that means it never left the customer (or was called off)."""
+    return all(("CREATED" in x or "CANCEL" in x) for x in (status or "").upper().split(",") if x)
+
+
+def conflicting_signals(i: dict) -> list[str]:
+    """UC signs that the unit may be back (or about to be), short of a putaway."""
+    out = []
+    if i.get("return_activity_recent"):
+        out.append("return/RTO moved in UC in the last 6 days: wait for the putaway")
+    st = (i.get("status") or "").upper()
+    if st == "CANCELLED" and i.get("packed"):
+        out.append("UC item cancelled after packing (usual after a return putaway)")
+    elif st and st != "CANCELLED" and st not in SAFE_ITEM_STATUS:
+        out.append(f"UC item status {st}")
+    return out
+
+
+def courier_notes(i: dict) -> list[str]:
+    """Courier-side facts kept on the claim for the reviewer; they do not block it."""
+    out = []
+    if i.get("courier_delivered"):
+        out.append("courier scan says delivered, no UC receipt")
+    if i.get("rto_exists") or i.get("courier_return_status"):
+        out.append(f"RTO {i.get('rto_tracking') or i.get('courier_return_status') or ''}".strip())
+    if i.get("cir_tracking") and not _early(i["cir_tracking"]):
+        out.append(f"return shipment {i['cir_tracking']}")
+    if (i.get("return_status") or "").upper() not in ("", "CREATED"):
+        out.append(f"reverse pickup {i['return_status']}")
+    return out
 
 
 @dataclass

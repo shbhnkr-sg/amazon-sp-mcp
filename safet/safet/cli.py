@@ -59,6 +59,9 @@ def import_filed(st: Store, *paths: Path) -> int:
                     st.record_external_filing(r["order_id"], f"import:{p.name}", r.get("claim_id") or None,
                                               r.get("filed_on") or "", r.get("note") or "")
                     n += 1
+                for flag in (r.get("flags") or "").split(";"):
+                    if flag.strip():
+                        st.add_flag(r["order_id"], flag.strip(), f"import:{p.name}", r.get("note"))
     return n
 
 

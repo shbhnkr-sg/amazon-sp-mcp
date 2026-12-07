@@ -118,18 +118,9 @@ def queue(store: Store, s: Settings, today: date, verifier=verify_order) -> dict
                     out["lapsed"] += store.transition(oid, "LAPSED", "spapi", "anchor moved past the window",
                                                       expect=("DUE",))
                     continue
-        auto = (s.approval_mode == "auto" and row["gate"] == rules.CLAIM
-                and float(row["value_inr"] or 0) <= s.auto_approve_max_inr)
-        if auto:
-            out["approved"] += store.transition(oid, "APPROVED", "policy",
-                                                f"auto: clean claim <= Rs {s.auto_approve_max_inr:.0f}",
-                                                expect=("DUE",), approved_by="policy",
-                                                approved_at=datetime.now(timezone.utc).isoformat(timespec="seconds"))
-        else:
-            out["pending"] += store.transition(oid, "PENDING_APPROVAL", "queue",
-                                               "manual approval mode" if s.approval_mode != "auto"
-                                               else f"needs a person: {row['gate']} / Rs {row['value_inr']:.0f}",
-                                               expect=("DUE",))
+        # Rid, 2026-12-07: a person approves every claim before anything is submitted
+        out["pending"] += store.transition(oid, "PENDING_APPROVAL", "queue",
+                                           f"{row['gate']}: {row['gate_reason']}", expect=("DUE",))
     return out
 
 
