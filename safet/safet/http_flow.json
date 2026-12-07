@@ -1,30 +1,48 @@
 {
   "_uncalibrated": true,
-  "_note": "SAFE-T 'refunded but not returned' filing over HTTP, Seller Central India. The manual path (2026-12-07): Easy Ship / Self Ship / Seller Flex -> 'I did not receive the return' -> 'Item was refunded but not returned to me' -> quantity -> submit, no attachments. The endpoints below are PLACEHOLDERS until they are captured from a signed-in session; live filing refuses to run while _uncalibrated is true.",
+  "_note": "SAFE-T order claim over HTTP, Seller Central India. Endpoints and request shapes come from the SAFE-T page's own bundle (main.e00c0c75.js, 2026-12-07): every call is POST JSON with the session cookies, no CSRF header. Response field names for eligibility and getmetadata are still being confirmed with `safet calibrate`; live filing refuses to run while _uncalibrated is true.",
   "signin_url_pattern": "/ap/(signin|mfa|cvf|challenge)",
-  "headers": {"accept": "application/json, text/plain, */*"},
+  "single_line_only": true,
+  "headers": {"accept": "application/json, text/plain, */*", "content-type": "application/json",
+              "origin": "{base}", "referer": "{base}/safet-claims/create-v2"},
   "description": "Buyer was refunded by Amazon on {refund_date} (order {order_id}, SKU {skus}). The return never reached our warehouse: no return receipt in our WMS as of {today}, {days} days after the refund.",
   "steps": [
-    {"name": "page", "method": "GET", "url": "{base}/safet-claims/listing",
-     "headers": {"accept": "text/html"}, "expect_status": [200],
-     "save": {"csrf": {"regex": "anti-csrftoken-a2z[\"']?\\s*(?:content|value)=[\"']([^\"']+)", "optional": true}}},
-    {"name": "existing", "method": "GET", "url": "{base}/safet-claims/api/claims",
-     "params": {"searchTerm": "{order_id}"}, "headers": {"anti-csrftoken-a2z": "{csrf}"}, "expect_status": [200],
-     "outcomes": [{"pattern": "{order_id}", "result": "ALREADY_FILED"}]},
-    {"name": "eligibility", "method": "GET", "url": "{base}/safet-claims/api/eligibility",
-     "params": {"orderId": "{order_id}"}, "headers": {"anti-csrftoken-a2z": "{csrf}"}, "expect_status": [200],
+    {"name": "eligibility", "method": "POST", "url": "{base}/safet-claims/disputemanagement/eligibility",
+     "json": {"entityType": "orderId", "entityId": "{order_id}", "claimType": "SAFET"},
+     "expect_status": [200],
      "outcomes": [
-       {"pattern": "already (been )?(filed|submitted)|claim (already )?exists|existing claim", "result": "ALREADY_FILED"},
-       {"pattern": "not eligible|ineligible|cannot file|outside the (claim )?window", "result": "INELIGIBLE"}
-     ]},
-    {"name": "submit", "method": "POST", "url": "{base}/safet-claims/api/claims", "submit": true,
-     "headers": {"anti-csrftoken-a2z": "{csrf}", "content-type": "application/json"},
-     "json": {"orderId": "{order_id}", "fulfillmentChannel": "SELLER_FLEX_EASY_SHIP_SELF_SHIP",
-              "claimReason": "REFUNDED_NOT_RETURNED", "items": "{items}", "description": "{description}"},
+       {"pattern": "CLAIM_ALREADY_EXISTS", "result": "ALREADY_FILED"},
+       {"pattern": "OUTSIDE_CLAIM_FILING_WINDOW", "result": "INELIGIBLE"},
+       {"pattern": "\"subscription\"\\s*:\\s*false", "result": "INELIGIBLE"}
+     ],
+     "save": {
+       "program": {"json": "program"},
+       "marketplace_id": {"json": "marketplaceId"},
+       "requester_id": {"json": "requesterList[0].requesterId"},
+       "sse_id": {"find": {"in": "eligibleSystemStoredIdList", "take": "systemStoredEntityId",
+                           "match": "{order_item_id}|{sku_rx}", "single_ok": true}}
+     }},
+    {"name": "metadata", "method": "POST", "url": "{base}/safet-claims/disputemanagement/getmetadata",
+     "json": {"claimType": "SAFET", "programId": "{program}", "decryptedMarketplaceId": "{marketplace_id}",
+              "firstPartyId": "{requester_id}"},
+     "expect_status": [200],
+     "save": {
+       "reason": {"find": {"take": "reasonCode", "match": "did not receive the return|not receive.*return|returned but not received"}, "optional": true},
+       "reason_desc": {"find": {"take": "reasonDescription", "match": "did not receive the return|not receive.*return|returned but not received"}, "optional": true},
+       "subreason": {"find": {"take": "subReasonCode", "match": "refunded but not returned"}, "optional": true},
+       "subreason_desc": {"find": {"take": "subReasonDescription", "match": "refunded but not returned"}, "optional": true}
+     }},
+    {"name": "submit", "method": "POST", "url": "{base}/safet-claims/disputemanagement/submit", "submit": true,
+     "json": {"claimType": "SAFET", "entityType": "orderId", "entityId": "{order_id}",
+              "systemStoredEntityList": [{"systemStoredEntityId": "{sse_id}", "quantity": "{qty}"}],
+              "claimReason": "{reason}", "claimSubReason": "{subreason}", "claimDescription": "{description}",
+              "claimSubmissionAttachmentList": [], "clientName": "SAFET",
+              "additionalInfo": {"reasonDescription": "{reason_desc}", "subReasonDescription": "{subreason_desc}"}},
      "outcomes": [
-       {"pattern": "\"claimId\"\\s*:\\s*\"?([A-Za-z0-9-]+)", "result": "FILED", "capture": 1},
-       {"pattern": "already (been )?(filed|submitted)|claim (already )?exists", "result": "ALREADY_FILED"},
-       {"pattern": "not eligible|ineligible", "result": "INELIGIBLE"}
+       {"pattern": "\"submited\"\\s*:\\s*true[\\s\\S]*?\"claimId\"\\s*:\\s*\"([^\"]+)\"", "result": "FILED", "capture": 1},
+       {"pattern": "\"submited\"\\s*:\\s*true", "result": "FILED"},
+       {"pattern": "CLAIM_ALREADY_EXISTS", "result": "ALREADY_FILED"},
+       {"pattern": "OUTSIDE_CLAIM_FILING_WINDOW", "result": "INELIGIBLE"}
      ]}
   ]
 }

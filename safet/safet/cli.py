@@ -179,11 +179,8 @@ def main(argv=None) -> int:
     elif a.cmd == "calibrate":
         from .http_filer import HttpFiler
 
-        row = st.get(a.args[0])
-        if row is None:
-            print("unknown order: run `safet detect` first")
-            return 2
-        with HttpFiler(s, "dry_run") as f:
+        row = st.get(a.args[0]) or {"order_id": a.args[0], "anchor": None, "lines_json": "[]"}
+        with HttpFiler(s, "dry_run", lenient=True) as f:
             res = f.file(row, today)
         print(json.dumps(res.__dict__, indent=1, default=str))
     elif a.cmd == "login":

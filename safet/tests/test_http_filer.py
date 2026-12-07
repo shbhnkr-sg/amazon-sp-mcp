@@ -275,3 +275,53 @@ def test_saved_cookies_load_into_chromium(tmp_path):
             pytest.skip("no Chromium installed")
         raise
     assert names == {"__Host-ngs", "session-id", "__Secure-x"}
+
+
+def test_find_picks_one_value():
+    from safet.http_filer import find
+
+    elig = {"eligibleSystemStoredIdList": [
+        {"systemStoredEntityId": "sse-1", "additionalData": json.dumps({"orderItemId": "111", "sku": "A-1"})},
+        {"systemStoredEntityId": "sse-2", "additionalData": json.dumps({"orderItemId": "222", "sku": "B-2"})}]}
+    spec = {"in": "eligibleSystemStoredIdList", "take": "systemStoredEntityId", "match": "{order_item_id}",
+            "single_ok": True}
+    assert find(elig, spec, {"order_item_id": "222"}) == "sse-2"
+    assert find(elig, spec, {"order_item_id": "999"}) is None  # two candidates, no match: stop
+    one = {"eligibleSystemStoredIdList": [{"systemStoredEntityId": "sse-9"}]}
+    assert find(one, spec, {"order_item_id": "999"}) == "sse-9"
+    meta = {"reasons": [{"reasonCode": "R1", "reasonDescription": "Item was damaged",
+                         "subReasons": [{"subReasonCode": "S9", "subReasonDescription": "x"}]},
+                        {"reasonCode": "R2", "reasonDescription": "I did not receive the return",
+                         "subReasons": [{"subReasonCode": "S1", "subReasonDescription":
+                                         "Item was refunded but not returned to me"}]}]}
+    assert find(meta, {"take": "reasonCode", "match": "did not receive the return"}, {}) == "R2"
+    assert find(meta, {"take": "subReasonCode", "match": "refunded but not returned"}, {}) == "S1"
+
+
+def test_submit_with_unfilled_values_is_never_sent(s):
+    flow = json.loads(json.dumps(FLOW))
+    flow["steps"][3]["json"]["reason"] = "{reason}"
+    with HttpFiler(s, "live", flow, login=no_login) as f:
+        r = f.file(claim(), date(2026, 12, 7), on_before_submit=lambda: True)
+    assert r.result == "NEEDS_HUMAN" and "reason" in r.message and H.submitted == []
+
+
+def test_multi_line_order_is_left_to_a_person(s):
+    row = claim()
+    row["lines_json"] = json.dumps([{"sku": "A", "order_item_id": "1", "refund_at": "2026-09-28T10:00:00+00:00"},
+                                    {"sku": "B", "order_item_id": "2", "refund_at": "2026-09-28T10:00:00+00:00"}])
+    with HttpFiler(s, "live", {**FLOW, "single_line_only": True}, login=no_login) as f:
+        r = f.file(row, date(2026, 12, 7), on_before_submit=lambda: True)
+    assert r.result == "NEEDS_HUMAN" and H.submitted == []
+
+
+def test_shipped_flow_matches_the_bundle_contract():
+    from safet.http_filer import load_flow
+
+    flow = load_flow(Settings().flow_path)
+    urls = [st["url"] for st in flow["steps"]]
+    assert urls == ["{base}/safet-claims/disputemanagement/eligibility",
+                    "{base}/safet-claims/disputemanagement/getmetadata",
+                    "{base}/safet-claims/disputemanagement/submit"]
+    sub = flow["steps"][-1]
+    assert sub["submit"] and sub["json"]["clientName"] == "SAFET" and sub["json"]["entityType"] == "orderId"

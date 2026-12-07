@@ -98,6 +98,52 @@ def json_path(obj: Any, path: str) -> Any:
     return obj
 
 
+def _dicts(obj: Any):
+    if isinstance(obj, dict):
+        yield obj
+        for v in obj.values():
+            yield from _dicts(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _dicts(v)
+
+
+def _own_text(d: dict) -> str:
+    """A dict's own scalar values (JSON-string values expanded), not its children's."""
+    parts = []
+    for v in d.values():
+        if isinstance(v, str) and v[:1] in "{[":
+            try:
+                v = json.dumps(json.loads(v))
+            except ValueError:
+                pass
+        if not isinstance(v, (dict, list)):
+            parts.append(str(v))
+    return " | ".join(parts)
+
+
+def find(doc: Any, spec: dict, ctx: dict) -> Any:
+    """Pick one value out of a JSON answer: among the dicts under spec["in"] (a json_path, or the
+    whole answer) that have the key spec["take"], keep those whose own values match spec["match"]
+    (a template regex). One distinct value -> it; a single candidate with no match needed -> it;
+    none or several -> None (the caller stops)."""
+    root = json_path(doc, spec["in"]) if spec.get("in") else doc
+    take = spec["take"]
+    cands = [d for d in _dicts(root) if take in d]
+    if spec.get("match"):
+        rx = re.compile(render(spec["match"], ctx), re.I)
+        hits = [d for d in cands if rx.search(_own_text(d))]
+        if not hits and spec.get("single_ok") and len(cands) == 1:
+            hits = cands
+    else:
+        hits = cands
+    vals = []
+    for d in hits:
+        if d[take] not in vals:
+            vals.append(d[take])
+    return vals[0] if len(vals) == 1 else None
+
+
 def claim_context(row, base: str, today: date) -> dict:
     lines = json.loads(row["lines_json"] or "[]")
     skus = sorted({l["sku"] for l in lines if l.get("sku")})
@@ -105,7 +151,10 @@ def claim_context(row, base: str, today: date) -> dict:
     days = (today - date.fromisoformat(row["anchor"])).days if row["anchor"] else ""
     items = [{"sku": l.get("sku"), "order_item_id": l.get("order_item_id"), "quantity": int(l.get("qty") or 1)}
              for l in lines]
+    first = lines[0] if lines else {}
     return {"base": base.rstrip("/"), "order_id": row["order_id"], "skus": ", ".join(skus),
+            "sku_rx": "|".join(re.escape(s) for s in skus) or "$^",
+            "order_item_id": first.get("order_item_id") or "", "sku": first.get("sku") or "",
             "items": items, "qty": sum(i["quantity"] for i in items) or 1, "refund_date": refund,
             "today": today.isoformat(), "days": days}
 
@@ -116,8 +165,9 @@ def _mask_headers(h) -> dict:
 
 class HttpFiler:
     def __init__(self, settings: Settings, mode: str | None = None, flow: dict | None = None,
-                 login: Callable[[Settings], int] = browser_login):
+                 login: Callable[[Settings], int] = browser_login, lenient: bool = False):
         self.s = settings
+        self.lenient = lenient  # calibrate: keep going when a value can't be read, to see every answer
         self.mode = mode or settings.filer_mode
         self.flow = flow or load_flow(settings.flow_path)
         self._login = login
@@ -186,8 +236,7 @@ class HttpFiler:
         out.mkdir(parents=True, exist_ok=True)
         (out / f"{n:02d}-{name}.{kind}.json").write_text(json.dumps(data, indent=1, default=str))
 
-    @staticmethod
-    def _save(step: dict, r, ctx: dict) -> None:
+    def _save(self, step: dict, r, ctx: dict) -> None:
         for var, how in step.get("save", {}).items():
             val = None
             if "regex" in how:
@@ -200,7 +249,12 @@ class HttpFiler:
                     val = None
             elif "cookie" in how:
                 val = r.cookies.get(how["cookie"]) or None
-            if val is None and not how.get("optional"):
+            elif "find" in how:
+                try:
+                    val = find(r.json(), how["find"], ctx)
+                except ValueError:
+                    val = None
+            if val is None and not how.get("optional") and not self.lenient:
                 raise Stop("NEEDS_HUMAN", f"step {step['name']}: could not read {var} from the response")
             ctx[var] = val
 
@@ -262,6 +316,13 @@ class HttpFiler:
                     log.append({**entry, "skipped": "dry_run"})
                     return FileResult("DRY_RUN_OK", "read-only calls done; submit request written, not sent",
                                       None, str(out), log)
+                if self.flow.get("single_line_only") and len(ctx.get("items") or []) > 1:
+                    raise Stop("NEEDS_HUMAN", "more than one line on this order: Amazon takes one submit per "
+                                              "item; file it by hand")
+                left = sorted(set(_VAR.findall(json.dumps(render(
+                    {k: step[k] for k in ("url", "params", "json", "form", "headers") if k in step}, ctx)))))
+                if left:
+                    raise Stop("NEEDS_HUMAN", f"submit request still has unfilled values: {', '.join(left)}")
                 if on_before_submit is not None and not on_before_submit():
                     raise Stop("NEEDS_HUMAN", "claim state changed before submit; not submitted")
                 entry["sent_submit"] = True

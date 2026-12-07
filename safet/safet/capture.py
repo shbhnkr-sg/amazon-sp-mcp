@@ -100,7 +100,7 @@ def capture(s: Settings, order_id: str | None = None) -> Path:  # pragma: no cov
                     radio = page.locator('kat-radiobutton[value="orderId"]')
                     if radio.count():
                         radio.first.click()
-                    box = page.locator('input[name="orderIdOrTrackingId"], kat-input[name="orderIdOrTrackingId"] >> input')
+                    box = page.locator('kat-input[placeholder="Order ID"] >> input')
                     box.first.wait_for(state="visible", timeout=15000)
                     box.first.fill(order_id)
                     btn = page.locator("button.check-eligibility-btn")
