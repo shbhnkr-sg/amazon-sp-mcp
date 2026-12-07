@@ -397,3 +397,12 @@ def test_shipped_flow_matches_the_bundle_contract():
                     "{base}/safet-claims/disputemanagement/submit"]
     sub = flow["steps"][-1]
     assert sub["submit"] and sub["json"]["clientName"] == "SAFET" and sub["json"]["entityType"] == "orderId"
+
+
+def test_dry_run_reports_what_live_would_refuse(s):
+    flow = json.loads(json.dumps(FLOW))
+    flow["steps"][3]["json"]["reason"] = "{reason}"
+    with HttpFiler(s, "dry_run", flow, login=no_login) as f:
+        r = f.file(claim(), date(2026, 12, 7))
+    assert r.result == "NEEDS_HUMAN" and "reason" in r.message and H.submitted == []
+    assert "04-submit.request-not-sent.json" in os.listdir(r.audit_dir)

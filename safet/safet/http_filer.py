@@ -323,9 +323,7 @@ class HttpFiler:
                 if self.mode != "live":
                     req = render({k: step[k] for k in ("method", "url", "params", "json", "form") if k in step}, ctx)
                     self._audit(out, n, step["name"], "request-not-sent", req)
-                    log.append({**entry, "skipped": "dry_run"})
-                    return FileResult("DRY_RUN_OK", "read-only calls done; submit request written, not sent",
-                                      None, str(out), log)
+                # the same checks in dry_run and live, so a dry run shows what live would do
                 if self.flow.get("single_line_only") and len(ctx.get("items") or []) > 1:
                     raise Stop("NEEDS_HUMAN", "more than one line on this order: Amazon takes one submit per "
                                               "item; file it by hand")
@@ -333,6 +331,10 @@ class HttpFiler:
                     {k: step[k] for k in ("url", "params", "json", "form", "headers") if k in step}, ctx)))))
                 if left:
                     raise Stop("NEEDS_HUMAN", f"submit request still has unfilled values: {', '.join(left)}")
+                if self.mode != "live":
+                    log.append({**entry, "skipped": "dry_run"})
+                    return FileResult("DRY_RUN_OK", "read-only calls done; submit request written, not sent",
+                                      None, str(out), log)
                 if on_before_submit is not None and not on_before_submit():
                     raise Stop("NEEDS_HUMAN", "claim state changed before submit; not submitted")
                 entry["sent_submit"] = True
