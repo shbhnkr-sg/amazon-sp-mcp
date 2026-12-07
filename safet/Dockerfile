@@ -20,6 +20,4 @@ USER safet
 # amazon-auto-review bot's visible browser. Filing itself never uses a browser.
 ENV SAFET_DATA=/data HEADLESS=false
 EXPOSE 3110
-HEALTHCHECK --interval=60s --timeout=5s --start-period=20s \
-    CMD python -c "import urllib.request; urllib.request.urlopen('http://localhost:3110/health')" || exit 1
 CMD ["xvfb-run", "-a", "safet", "worker"]
