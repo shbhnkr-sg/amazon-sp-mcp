@@ -44,6 +44,53 @@ jobs:
         if: failure()
         run: docker logs smoke || true
 
+  safet-test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: pw }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: safet
+    env:
+      SAFET_TEST_PG: postgresql://postgres:pw@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --frozen
+      - run: uv run playwright install --with-deps chromium   # cookie-loading test
+      - run: uv run pytest -q
+      - name: Build image
+        run: docker build -t safet:ci .
+
+  safet-publish:
+    needs: safet-test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: safet
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          tags: |
+            ghcr.io/${{ github.repository }}-safet:latest
+            ghcr.io/${{ github.repository }}-safet:sha-${{ github.sha }}
+
   publish:
     needs: test
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'

@@ -4,3 +4,6 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+safet/safet-data/
+safet/safet.env
+safet/.venv/
