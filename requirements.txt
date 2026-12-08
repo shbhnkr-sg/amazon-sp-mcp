@@ -138,7 +138,7 @@ pyjwt==2.15.1
     # via mcp
 pyperclip==1.11.0
     # via fastmcp-slim
-python-amazon-sp-api==2.1.46
+python-amazon-sp-api==2.1.50
     # via -r requirements.in
 python-dotenv==1.2.4
     # via
