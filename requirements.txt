@@ -54,9 +54,9 @@ email-validator==2.4.0
     # via fastmcp-slim
 exceptiongroup==1.3.2
     # via fastmcp-slim
-fastmcp==4.2.10
+fastmcp==4.2.11
     # via -r requirements.in
-fastmcp-slim==4.2.10
+fastmcp-slim==4.2.11
     # via fastmcp
 griffelib==2.4.1
     # via fastmcp-slim
@@ -179,6 +179,7 @@ starlette==1.10.0
     #   sse-starlette
 truststore==0.10.5
     # via
+    #   fastmcp-slim
     #   httpcore2
     #   httpx2
 typing-extensions==4.16.0
