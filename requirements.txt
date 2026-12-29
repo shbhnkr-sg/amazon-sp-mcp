@@ -140,7 +140,7 @@ pyperclip==1.11.0
     # via fastmcp-slim
 python-amazon-sp-api==2.1.50
     # via -r requirements.in
-python-dotenv==1.2.4
+python-dotenv==1.2.5
     # via
     #   -r requirements.in
     #   fastmcp-slim
