@@ -1,0 +1,31 @@
+# SAFE-T harness on vm144. Run from this folder: docker compose up -d
+# Reads LWA_* from ../.env (same SP-API app as the MCP server) and the rest from ./safet.env.
+# The warehouse (dockerhost `postgres`, db `fivetran`) is reached over tailscale, the same way
+# Airbyte on vm144 reaches it, so no shared docker network is needed.
+services:
+  safet:
+    image: ghcr.io/shbhnkr-sg/amazon-sp-mcp-safet:latest
+    build: .
+    container_name: safet
+    restart: unless-stopped
+    env_file:
+      - ../.env
+      - ./safet.env
+    volumes:
+      - ./safet-data:/data   # SQLite state, audit trail, Seller Central cookies; back this up
+      # Seller Central sign-in (amazon_email / amazon_password / amazon_totp_secret), chmod 600
+      - ${SC_SECRETS_HOST_FILE:-~/.config/safet/sc.json}:/run/secrets/sc.json:ro
+    ports:
+      - "3110:3110"          # approval page, token-guarded; LAN / tailnet only
+    # Only the worker serves /health, so the check lives here and not in the image: one-off
+    # `docker run` containers (login, capture) are then never marked unhealthy and restarted by
+    # vm144's autoheal. Run one-offs with `docker compose exec safet ...` in the worker instead.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:3110/health', timeout=10)"]
+      interval: 60s
+      timeout: 15s
+      retries: 5
+      start_period: 60s
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }

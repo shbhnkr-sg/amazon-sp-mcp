@@ -1,0 +1,46 @@
+{
+    "_note": "SAFE-T order claim over HTTP, Seller Central India. Contract from the SAFE-T page's own code (main.e00c0c75.js) and confirmed by read-only eligibility calls on vm144, 2026-12-07 (408-0947467-1020351, 404-9803490-6202743, 407-5545549-9353120): POST JSON with the session cookies, no CSRF header. Eligibility returns the reason codes too (eligibilityMetadata.reasonCodes), so getmetadata is not called. Which subreason to file depends on Amazon's per-line eligibilityCode (subreason_by_code below); a code with no rule, or HOLD, stops for a person. RETURN_DELIVERED_REFUND_ISSUED means Amazon has an OTP-confirmed handover to our warehouse (the 'Return Notification for Proof of Delivery' emails): never filed, flagged WAREHOUSE_CHECK. 407-5545549-9353120 was filed as RNOTR-a with that code and denied in 11 minutes.",
+  "signin_url_pattern": "/ap/(signin|mfa|cvf|challenge)",
+  "single_line_only": true,
+  "headers": {"accept": "application/json, text/plain, */*", "content-type": "application/json",
+              "origin": "{base}", "referer": "{base}/safet-claims/create-v2"},
+  "description": "Amazon refunded the buyer on {refund_date} for order {order_id} ({title}). The return was not delivered to our warehouse as of {today}.",
+  "steps": [
+    {"name": "eligibility", "method": "POST", "url": "{base}/safet-claims/disputemanagement/eligibility",
+     "json": {"entityType": "orderId", "entityId": "{order_id}", "claimType": "SAFET"},
+     "expect_status": [200],
+     "outcomes": [
+       {"pattern": "CLAIM_ALREADY_EXISTS[\\s\\S]*?\"claimId\"\\s*:\\s*\"([^\"]+)\"", "result": "ALREADY_FILED", "capture": 1},
+       {"pattern": "CLAIM_ALREADY_EXISTS", "result": "ALREADY_FILED"},
+       {"pattern": "OUTSIDE_CLAIM_FILING_WINDOW", "result": "INELIGIBLE"},
+       {"pattern": "\"subscription\"\\s*:\\s*false", "result": "INELIGIBLE"},
+       {"pattern": "\"eligibleSystemStoredIdList\"\\s*:\\s*\\[\\s*\\]", "result": "INELIGIBLE"}
+     ],
+     "save": {
+       "sse_id": {"find": {"in": "eligibleSystemStoredIdList", "take": "systemStoredEntityId",
+                           "match": "\"orderItemId\": \"{order_item_id}\"", "deep": true, "single_ok": true}},
+       "elig_code": {"find": {"in": "eligibleSystemStoredIdList", "take": "eligibilityCode",
+                              "where": {"systemStoredEntityId": "{sse_id}"}}},
+       "title": {"find": {"in": "eligibleSystemStoredIdList", "take": "systemStoredEntityName",
+                          "where": {"systemStoredEntityId": "{sse_id}"}}},
+       "subreason": {"map": {"var": "elig_code", "why": "the harness has no filing rule for this eligibility code",
+                             "table": {"LOST_IN_TRANSIT": "RNOTR-a", "RETURN_DELIVERED_REFUND_ISSUED": "WAREHOUSE_CHECK"}}},
+       "reason": {"find": {"in": "eligibilityMetadata.reasonCodes", "take": "reasonCode", "match": "{subreason}", "deep": true}},
+       "reason_desc": {"find": {"in": "eligibilityMetadata.reasonCodes", "take": "reasonDescription", "match": "{subreason}", "deep": true}},
+       "subreason_desc": {"find": {"in": "eligibilityMetadata.reasonCodes", "take": "subReasonDescription",
+                                   "where": {"subReasonCode": "{subreason}"}}}
+     }},
+    {"name": "submit", "method": "POST", "url": "{base}/safet-claims/disputemanagement/submit", "submit": true,
+     "json": {"claimType": "SAFET", "entityType": "orderId", "entityId": "{order_id}",
+              "systemStoredEntityList": [{"systemStoredEntityId": "{sse_id}", "quantity": "{qty}"}],
+              "claimReason": "{reason}", "claimSubReason": "{subreason}", "claimDescription": "{description}",
+              "claimSubmissionAttachmentList": [], "clientName": "SAFET",
+              "additionalInfo": {"reasonDescription": "{reason_desc}", "subReasonDescription": "{subreason_desc}"}},
+     "outcomes": [
+       {"pattern": "\"submited\"\\s*:\\s*true[\\s\\S]*?\"claimId\"\\s*:\\s*\"([^\"]+)\"", "result": "FILED", "capture": 1},
+       {"pattern": "\"submited\"\\s*:\\s*true", "result": "FILED"},
+       {"pattern": "CLAIM_ALREADY_EXISTS", "result": "ALREADY_FILED"},
+       {"pattern": "OUTSIDE_CLAIM_FILING_WINDOW", "result": "INELIGIBLE"}
+     ]}
+  ]
+}
